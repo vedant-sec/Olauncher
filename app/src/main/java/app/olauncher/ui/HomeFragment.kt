@@ -772,7 +772,7 @@ class HomeFragment : BaseFragment(), View.OnClickListener, View.OnLongClickListe
         val overlay = View(requireContext()).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
-                (resources.displayMetrics.heightPixels * 0.15f).toInt()
+                (resources.displayMetrics.heightPixels * 0.035f).toInt()
             ).apply { gravity = Gravity.BOTTOM }
             setBackgroundColor(Color.TRANSPARENT)
         }
@@ -798,10 +798,11 @@ class HomeFragment : BaseFragment(), View.OnClickListener, View.OnLongClickListe
     internal fun handleWebBackPressed(): Boolean {
         val progressMirrorWebView = mirrorWebView ?: return false
         val url = progressMirrorWebView.webView.url.orEmpty()
-        if (url.contains("#/mirror")) {
-            progressMirrorWebView.webView.evaluateJavascript("location.hash='#/';", null)
+        if (url.contains("#/mirror/area/")) {
+            progressMirrorWebView.webView.evaluateJavascript("location.hash='#/mirror';", null)
             return true
         }
+        if (url.contains("#/mirror")) return false
         return if (progressMirrorWebView.webView.canGoBack()) {
             progressMirrorWebView.webView.goBack()
             true

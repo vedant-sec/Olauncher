@@ -154,6 +154,12 @@ export function attachInteraction(options: InteractionOptions): () => void {
   }
 
   function onPointerUp(event: PointerEvent): void {
+    if (pendingMove && pendingMove.pointerId === event.pointerId) {
+      cancelAnimationFrame(moveRaf);
+      moveRaf = 0;
+      pendingMove = null;
+      processPointerMove(event);
+    }
     cancelLongPress();
     const wasSingle = pointers.size === 1;
     const dragged = dragStart?.moved ?? false;

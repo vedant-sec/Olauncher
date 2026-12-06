@@ -1,5 +1,6 @@
 import { Effect, Layout, Viewport } from '../types';
 import { getGlowSprite, getWhiteGlowSprite } from './sprites';
+import { drawSkillTree } from './skillTree';
 
 export interface RenderState {
   layout: Layout;
@@ -14,6 +15,9 @@ export interface RendererOptions {
   debug?: boolean;
   maxDpr?: number;
   staticCache?: boolean;
+  skillTree?: boolean;
+  showTasks?: boolean;
+  showLabels?: boolean;
 }
 
 const FONT_STACK = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
@@ -177,10 +181,13 @@ export function createRenderer(canvas: HTMLCanvasElement, options: RendererOptio
   }
 
   function ensureStaticCache(): HTMLCanvasElement {
-    if (!staticCache || staticCache.width !== canvas.width || staticCache.height !== canvas.height) {
+    const factor = options.skillTree ? 1.5 : 1;
+    const cacheWidth = Math.round(canvas.width * factor);
+    const cacheHeight = Math.round(canvas.height * factor);
+    if (!staticCache || staticCache.width !== cacheWidth || staticCache.height !== cacheHeight) {
       staticCache = document.createElement('canvas');
-      staticCache.width = canvas.width;
-      staticCache.height = canvas.height;
+      staticCache.width = cacheWidth;
+      staticCache.height = cacheHeight;
       staticCacheDirty = true;
     }
     return staticCache;
@@ -480,6 +487,7 @@ export function createRenderer(canvas: HTMLCanvasElement, options: RendererOptio
   function drawEffects(target: CanvasRenderingContext2D, vp: Viewport, now: number): void {
     for (let i = effects.length - 1; i >= 0; i--) {
       const effect = effects[i];
+      if (now < effect.start) continue;
       const p = clamp((now - effect.start) / effect.duration, 0, 1);
 
       if (effect.kind === 'pulse') {
@@ -503,6 +511,16 @@ export function createRenderer(canvas: HTMLCanvasElement, options: RendererOptio
           target.drawImage(glow, effect.x1 - 85, effect.y1 - 85, 170, 170);
           target.globalAlpha = 1;
         }
+      } else if (effect.kind === 'travel') {
+        const t = easeInOutCubic(p);
+        const x = effect.x0 + (effect.x1 - effect.x0) * t;
+        const y = effect.y0 + (effect.y1 - effect.y0) * t;
+        const glow = getGlowSprite(effect.hue);
+        target.globalAlpha = 0.9;
+        target.drawImage(glow, x - 36, y - 36, 72, 72);
+        target.globalAlpha = 1;
+        target.beginPath(); target.arc(x, y, 4, 0, Math.PI * 2);
+        target.fillStyle = '#fff'; target.fill();
       } else {
         const radius = 8 + easeInOutCubic(p) * 48;
         const alpha = (1 - p) * 0.9;
@@ -529,6 +547,39 @@ export function createRenderer(canvas: HTMLCanvasElement, options: RendererOptio
     if (background) ctx.drawImage(background, 0, 0, width, height);
 
     const { layout, viewport: vp, thenDate, nowCutoff } = state;
+    if (options.skillTree) {
+      ctx.fillStyle = '#10101c';
+      ctx.fillRect(0, 0, width, height);
+      const sc = ensureStaticCache();
+      const scale = vp.zoom / cacheViewport.zoom;
+      if (Math.abs(vp.x - cacheViewport.x * scale) > width * 0.2 ||
+          Math.abs(vp.y - cacheViewport.y * scale) > height * 0.2 ||
+          scale > 1.7 || scale < 0.6) staticCacheDirty = true;
+      if (staticCacheDirty) {
+        const sctx = sc.getContext('2d')!;
+        sctx.setTransform(1, 0, 0, 1, 0, 0);
+        sctx.clearRect(0, 0, sc.width, sc.height);
+        sctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        sctx.translate(width * 0.25, height * 0.25);
+        sctx.translate(vp.x, vp.y);
+        sctx.scale(vp.zoom, vp.zoom);
+        drawSkillTree(sctx, layout, options.showTasks ?? true, options.showLabels ?? true);
+        cacheViewport = { ...vp };
+        staticCacheDirty = false;
+      }
+      ctx.save();
+      const cacheScale = vp.zoom / cacheViewport.zoom;
+      ctx.translate(vp.x - cacheViewport.x * cacheScale, vp.y - cacheViewport.y * cacheScale);
+      ctx.scale(cacheScale, cacheScale);
+      ctx.drawImage(sc, -width * 0.25, -height * 0.25, width * 1.5, height * 1.5);
+      ctx.restore();
+      ctx.save();
+      ctx.translate(vp.x, vp.y);
+      ctx.scale(vp.zoom, vp.zoom);
+      drawEffects(ctx, vp, now);
+      ctx.restore();
+      return;
+    }
     const margin = 90;
     const visible = collectVisible(layout, vp, thenDate, nowCutoff, margin);
 
@@ -650,9 +701,9 @@ export function createRenderer(canvas: HTMLCanvasElement, options: RendererOptio
         window.clearTimeout(interactionEndTimer);
       } else {
         // Rebuild cache at final zoom level after interaction stops.
-        staticCacheDirty = staticCacheDirty || useStaticCache;
+        staticCacheDirty = staticCacheDirty || (useStaticCache && !options.skillTree);
         window.clearTimeout(interactionEndTimer);
-        interactionEndTimer = window.setTimeout(() => {
+        if (!options.skillTree) interactionEndTimer = window.setTimeout(() => {
           staticCacheDirty = true;
           requestRender();
         }, 120);

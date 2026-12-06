@@ -1,9 +1,10 @@
-import { AppData, Goal, Action } from '../types';
+import { AppData, Goal, Action, Task } from '../types';
 
 const DB_NAME = 'progress_mirror_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_GOALS = 'goals';
 const STORE_ACTIONS = 'actions';
+const STORE_TASKS = 'tasks';
 const LOCAL_STORAGE_KEY = 'progress_mirror_fallback_data';
 
 class Database {
@@ -32,6 +33,10 @@ class Database {
           actionStore.createIndex('goalId', 'goalId', { unique: false });
           actionStore.createIndex('timestamp', 'timestamp', { unique: false });
         }
+        if (!db.objectStoreNames.contains(STORE_TASKS)) {
+          const tasks = db.createObjectStore(STORE_TASKS, { keyPath: 'id' });
+          tasks.createIndex('goalId', 'goalId', { unique: false });
+        }
       };
 
       request.onsuccess = () => resolve(request.result);
@@ -51,7 +56,7 @@ class Database {
     } catch (e) {
       console.error('Failed to parse localStorage:', e);
     }
-    return { goals: [], actions: [] };
+    return { goals: [], actions: [], tasks: [] };
   }
 
   private saveLocalStorage(data: AppData): void {
@@ -70,17 +75,19 @@ class Database {
 
     return new Promise((resolve) => {
       try {
-        const tx = db.transaction([STORE_GOALS, STORE_ACTIONS], 'readonly');
+        const tx = db.transaction([STORE_GOALS, STORE_ACTIONS, STORE_TASKS], 'readonly');
         const goalsStore = tx.objectStore(STORE_GOALS);
         const actionsStore = tx.objectStore(STORE_ACTIONS);
 
         const goalsReq = goalsStore.getAll();
         const actionsReq = actionsStore.getAll();
+        const tasksReq = tx.objectStore(STORE_TASKS).getAll();
 
         tx.oncomplete = () => {
           resolve({
             goals: goalsReq.result || [],
             actions: actionsReq.result || [],
+            tasks: tasksReq.result || [],
           });
         };
 
@@ -133,6 +140,25 @@ class Database {
     });
   }
 
+  async saveTask(task: Task): Promise<void> {
+    const db = await this.dbPromise;
+    if (!db) {
+      const data = this.loadLocalStorage();
+      const tasks = data.tasks ?? (data.tasks = []);
+      const idx = tasks.findIndex(t => t.id === task.id);
+      if (idx >= 0) tasks[idx] = task;
+      else tasks.push(task);
+      this.saveLocalStorage(data);
+      return;
+    }
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_TASKS, 'readwrite');
+      tx.objectStore(STORE_TASKS).put(task);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
   async deleteAction(id: string): Promise<void> {
     const db = await this.dbPromise;
     if (!db) {
@@ -156,12 +182,13 @@ class Database {
       const data = this.loadLocalStorage();
       data.goals = data.goals.filter((g) => g.id !== id);
       data.actions = data.actions.filter((a) => a.goalId !== id);
+      data.tasks = (data.tasks ?? []).filter(t => t.goalId !== id);
       this.saveLocalStorage(data);
       return;
     }
 
     return new Promise((resolve, reject) => {
-      const tx = db.transaction([STORE_GOALS, STORE_ACTIONS], 'readwrite');
+      const tx = db.transaction([STORE_GOALS, STORE_ACTIONS, STORE_TASKS], 'readwrite');
       tx.objectStore(STORE_GOALS).delete(id);
       const actionStore = tx.objectStore(STORE_ACTIONS);
       const index = actionStore.index('goalId');
@@ -172,6 +199,11 @@ class Database {
           cursor.delete();
           cursor.continue();
         }
+      };
+      const taskReq = tx.objectStore(STORE_TASKS).index('goalId').openCursor(IDBKeyRange.only(id));
+      taskReq.onsuccess = () => {
+        const cursor = taskReq.result;
+        if (cursor) { cursor.delete(); cursor.continue(); }
       };
       tx.oncomplete = () => resolve();
       tx.onerror = (e) => reject(e);
@@ -186,9 +218,10 @@ class Database {
     }
 
     return new Promise((resolve, reject) => {
-      const tx = db.transaction([STORE_GOALS, STORE_ACTIONS], 'readwrite');
+      const tx = db.transaction([STORE_GOALS, STORE_ACTIONS, STORE_TASKS], 'readwrite');
       tx.objectStore(STORE_GOALS).clear();
       tx.objectStore(STORE_ACTIONS).clear();
+      tx.objectStore(STORE_TASKS).clear();
       tx.oncomplete = () => resolve();
       tx.onerror = (e) => reject(e);
     });
@@ -203,17 +236,20 @@ class Database {
     if (!db) {
       data.actions = data.actions.filter((a) => !a.isDemo);
       data.goals = data.goals.filter((g) => !g.id.startsWith('demo-'));
+      data.tasks = (data.tasks ?? []).filter(t => !demoGoalIds.has(t.goalId));
       this.saveLocalStorage(data);
       return;
     }
 
     return new Promise((resolve, reject) => {
-      const tx = db.transaction([STORE_GOALS, STORE_ACTIONS], 'readwrite');
+      const tx = db.transaction([STORE_GOALS, STORE_ACTIONS, STORE_TASKS], 'readwrite');
       const gStore = tx.objectStore(STORE_GOALS);
       const aStore = tx.objectStore(STORE_ACTIONS);
 
       demoGoalIds.forEach((id) => gStore.delete(id));
       demoActionIds.forEach((id) => aStore.delete(id));
+      const tStore = tx.objectStore(STORE_TASKS);
+      (data.tasks ?? []).filter(t => demoGoalIds.has(t.goalId)).forEach(t => tStore.delete(t.id));
 
       tx.oncomplete = () => resolve();
       tx.onerror = (e) => reject(e);
@@ -228,15 +264,18 @@ class Database {
     }
 
     return new Promise((resolve, reject) => {
-      const tx = db.transaction([STORE_GOALS, STORE_ACTIONS], 'readwrite');
+      const tx = db.transaction([STORE_GOALS, STORE_ACTIONS, STORE_TASKS], 'readwrite');
       const gStore = tx.objectStore(STORE_GOALS);
       const aStore = tx.objectStore(STORE_ACTIONS);
 
       gStore.clear();
       aStore.clear();
+      const tStore = tx.objectStore(STORE_TASKS);
+      tStore.clear();
 
       data.goals.forEach((g) => gStore.put(g));
       data.actions.forEach((a) => aStore.put(a));
+      (data.tasks ?? []).forEach(t => tStore.put(t));
 
       tx.oncomplete = () => resolve();
       tx.onerror = (e) => reject(e);
@@ -252,17 +291,20 @@ class Database {
       const actionIds = new Set(current.actions.map((a) => a.id));
       current.goals.push(...data.goals.filter((g) => !goalIds.has(g.id)));
       current.actions.push(...data.actions.filter((a) => !actionIds.has(a.id)));
+      const taskIds = new Set((current.tasks ?? []).map(t => t.id));
+      current.tasks = [...(current.tasks ?? []), ...(data.tasks ?? []).filter(t => !taskIds.has(t.id))];
       this.saveLocalStorage(current);
       return;
     }
 
     return new Promise((resolve, reject) => {
-      const tx = db.transaction([STORE_GOALS, STORE_ACTIONS], 'readwrite');
+      const tx = db.transaction([STORE_GOALS, STORE_ACTIONS, STORE_TASKS], 'readwrite');
       const gStore = tx.objectStore(STORE_GOALS);
       const aStore = tx.objectStore(STORE_ACTIONS);
 
       data.goals.forEach((g) => gStore.put(g));
       data.actions.forEach((a) => aStore.put(a));
+      (data.tasks ?? []).forEach(t => tx.objectStore(STORE_TASKS).put(t));
 
       tx.oncomplete = () => resolve();
       tx.onerror = (e) => reject(e);

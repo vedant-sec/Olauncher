@@ -91,7 +91,8 @@ class MainActivity : AppCompatActivity() {
             override fun handleOnBackPressed() {
                 // WebView back stack first on the home screen; otherwise fall through to nav
                 if (navController.currentDestination?.id == R.id.mainFragment) {
-                    val homeFragment = supportFragmentManager.findFragmentById(R.id.mainFragment) as? HomeFragment
+                    val homeFragment = supportFragmentManager.findFragmentById(R.id.nav_host_fragment)
+                        ?.childFragmentManager?.primaryNavigationFragment as? HomeFragment
                     if (homeFragment?.handleWebBackPressed() == true) return
                 }
                 // Back never leaves the home screen; elsewhere it pops the nav stack

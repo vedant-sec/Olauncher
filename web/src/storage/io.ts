@@ -1,4 +1,4 @@
-import { AppData, Goal, Action } from '../types';
+import { AppData, Goal, Action, Task } from '../types';
 
 function toBase64(utf8: string): string {
   const bytes = new TextEncoder().encode(utf8);
@@ -58,6 +58,8 @@ export function validateAppData(json: any): { valid: boolean; data?: AppData; er
       color: g.color,
       createdAt: typeof g.createdAt === 'number' ? g.createdAt : Date.now(),
       slotIndex: typeof g.slotIndex === 'number' ? g.slotIndex : goals.length,
+      pattern: typeof g.pattern === 'number' ? g.pattern : undefined,
+      completedAt: typeof g.completedAt === 'number' ? g.completedAt : undefined,
     });
   }
 
@@ -84,7 +86,17 @@ export function validateAppData(json: any): { valid: boolean; data?: AppData; er
     });
   }
 
-  return { valid: true, data: { goals, actions } };
+  if (json.tasks !== undefined && !Array.isArray(json.tasks)) {
+    return { valid: false, error: 'Invalid tasks array' };
+  }
+  const tasks: Task[] = [];
+  for (const task of json.tasks ?? []) {
+    if (typeof task.id !== 'string' || typeof task.goalId !== 'string' || typeof task.text !== 'string' ||
+        typeof task.createdAt !== 'number') return { valid: false, error: 'Invalid task object in file' };
+    tasks.push({ id: task.id, goalId: task.goalId, text: task.text, createdAt: task.createdAt,
+      completedAt: typeof task.completedAt === 'number' ? task.completedAt : undefined });
+  }
+  return { valid: true, data: { goals, actions, tasks } };
 }
 
 export function parseJSONFile(file: File): Promise<AppData> {

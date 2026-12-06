@@ -1,14 +1,15 @@
-import { Action, AppData, Goal, Layout, Viewport } from './types';
-import { buildLayout } from './layout/geometry';
+import { Action, AppData, Goal, Layout, Task, Viewport } from './types';
+import { buildSkillTree as buildLayout } from './layout/skillTree';
 import { createRenderer, Renderer } from './canvas/renderer';
 import { attachInteraction } from './canvas/interaction';
 import { db } from './storage/db';
 import { uid } from './core/meta';
 import { DAY, presetThenDate } from './core/time';
+import './mirror.css';
 import { startStatusBar, stopStatusBar } from './statusBar';
 
 const PALETTE = [210, 350, 140, 45, 280, 180, 90, 320, 20, 240];
-const GOAL_PLACEHOLDER = 'Add a goal';
+const GOAL_PLACEHOLDER = 'Name this area of life';
 const ACTION_PLACEHOLDER = 'What did you do?';
 const EFFORT_OPTIONS = [15, 30, 45, 60, 90, 120];
 
@@ -21,10 +22,6 @@ function nextSlotIndex(goals: Goal[]): number {
   return goals.reduce((max, g) => Math.max(max, g.slotIndex), -1) + 1;
 }
 
-function isBottomDeadZone(_clientY: number): boolean {
-  return false;
-}
-
 export function startLauncher(root: HTMLElement): void {
   root.replaceChildren();
   document.documentElement.classList.add('launcher');
@@ -35,6 +32,12 @@ export function startLauncher(root: HTMLElement): void {
   let data: AppData = { goals: [], actions: [] };
   let currentScreen: 'home' | 'mirror' | null = null;
   let homeEl: HTMLElement | null = null;
+  let areaEl: HTMLElement | null = null;
+  let openAreaId: string | null = null;
+  let aspectRenderer: Renderer | null = null;
+  let detachAspectInteraction: (() => void) | null = null;
+  let aspectViewport: Viewport = { x: 0, y: 0, zoom: 2 };
+  let aspectLayout: Layout | null = null;
   let mirrorEl: HTMLElement | null = null;
   let renderer: Renderer | null = null;
   let detachInteraction: (() => void) | null = null;
@@ -42,42 +45,17 @@ export function startLauncher(root: HTMLElement): void {
   let layout: Layout = buildLayout(data);
   let placeholderTimer = 0;
   let enteredMirrorFromHome = false;
-  let sleepTapTimer = 0;
+  let cameraRaf = 0;
   let lastTapAt = 0;
 
-  function setScreenToSleep(): boolean {
-    const bridge = (window as unknown as { SleepBridge?: { onSleep: () => void } }).SleepBridge;
-    console.log('SleepBridge available:', !!bridge);
-    if (!bridge) return false;
-    try {
-      bridge.onSleep();
-      console.log('SleepBridge.onSleep() called');
-      return true;
-    } catch (err) {
-      console.error('SleepBridge error:', err);
-      return false;
-    }
-  }
-
-  function handleDoubleTapSleep(e: PointerEvent): boolean {
-    if (e.pointerType !== 'touch') return false;
+  function handleDoubleTapSleep(e: PointerEvent): void {
+    if (e.pointerType !== 'touch') return;
     const now = performance.now();
-    const isDouble = lastTapAt > 0 && now - lastTapAt < 350 && lastTapAt > 0;
-    window.clearTimeout(sleepTapTimer);
-    if (isDouble) {
-      console.log('Double tap detected');
-      const result = setScreenToSleep();
-      console.log('setScreenToSleep result:', result);
-      if (result) {
-        lastTapAt = 0;
-        return true;
-      }
-    }
-    lastTapAt = now;
-    sleepTapTimer = window.setTimeout(() => {
+    const bridge = (window as unknown as { SleepBridge?: { onSleep: () => void } }).SleepBridge;
+    if (lastTapAt && now - lastTapAt < 350 && bridge) {
+      bridge.onSleep();
       lastTapAt = 0;
-    }, 350);
-    return false;
+    } else lastTapAt = now;
   }
 
   // --- shared data ---
@@ -96,9 +74,9 @@ export function startLauncher(root: HTMLElement): void {
     const padBottom = Math.min(80, canvasH * 0.1);
     const availW = Math.max(120, canvasW - padX * 2);
     const availH = Math.max(120, canvasH - padTop - padBottom);
-    const zoom = Math.max(0.24, Math.min(1.45, Math.min(availW / bw, availH / bh)));
+    const zoom = Math.max(0.8, Math.min(1.45, availW / bw));
     const cx = (b.minX + b.maxX) / 2;
-    const cy = (b.minY + b.maxY) / 2;
+    const cy = b.minY + Math.min(bh, availH / zoom) / 2;
     return {
       x: canvasW / 2 - cx * zoom,
       y: padTop + availH / 2 - cy * zoom,
@@ -108,30 +86,29 @@ export function startLauncher(root: HTMLElement): void {
 
   // --- routing ---
 
-  function normalizeHash(hash: string): '#/' | '#/mirror' {
-    return hash === '#/mirror' ? '#/mirror' : '#/';
-  }
-
-  function navigate(hash: '#/' | '#/mirror'): void {
-    if (normalizeHash(location.hash) === hash) {
-      void showScreen(hash === '#/mirror' ? 'mirror' : 'home');
-      return;
-    }
-    location.hash = hash;
-  }
-
   function onHashChange(): void {
-    const next = normalizeHash(location.hash);
-    void showScreen(next === '#/mirror' ? 'mirror' : 'home');
+    const match = location.hash.match(/^#\/mirror\/area\/(.+)$/);
+    if (match) {
+      const id = decodeURIComponent(match[1]);
+      if (currentScreen === 'mirror') showArea(id, false);
+      else void showScreen('mirror').then(() => showArea(id, false));
+    } else {
+      closeArea(false);
+      if (currentScreen !== 'mirror') void showScreen('mirror');
+    }
   }
 
-  // --- Home ---
+  // --- Add area / task editor ---
 
-  function mountHome(): void {
+  function mountHome(initialMode: 'goal' | 'task' | 'action' = 'goal', initialGoalId: string | null = null): void {
+    if (homeEl) return;
+    if (initialMode === 'goal') closeArea();
     homeEl = document.createElement('div');
-    homeEl.className = 'launcher-home';
+    homeEl.className = 'launcher-home mirror-editor';
     homeEl.innerHTML = `
+      <div class="mirror-editor-backdrop"></div>
       <div class="launcher-home-stack">
+        <div class="mirror-editor-title"><strong>Add to mirror</strong><button type="button" class="mirror-editor-close" aria-label="Close">×</button></div>
         <div class="launcher-home-input-wrap">
           <input
             class="launcher-home-input"
@@ -149,12 +126,14 @@ export function startLauncher(root: HTMLElement): void {
         </div>
 
         <div class="launcher-home-mode" role="group" aria-label="Home mode">
-          <button type="button" class="launcher-mode-btn active" data-mode="goal">Goal</button>
-          <button type="button" class="launcher-mode-btn" data-mode="action">Action</button>
+          <button type="button" class="launcher-mode-btn active" data-mode="goal">Area</button>
+          <button type="button" class="launcher-mode-btn" data-mode="task">Task</button>
+          <button type="button" class="launcher-mode-btn" data-mode="action">Log effort</button>
         </div>
+        <div class="mirror-pattern-picker" role="group" aria-label="Goal pattern"></div>
+        <div class="launcher-goal-chips" role="group" aria-label="Choose an area" hidden></div>
 
         <div class="launcher-action-panel" hidden>
-          <div class="launcher-goal-chips" role="group" aria-label="Choose a goal"></div>
           <div class="launcher-effort-row">
             <div class="launcher-effort-chips" role="group" aria-label="Effort">
               ${EFFORT_OPTIONS.map((m) => `<button type="button" class="launcher-effort" data-minutes="${m}">${m}m</button>`).join('')}
@@ -162,6 +141,7 @@ export function startLauncher(root: HTMLElement): void {
             <button type="button" class="launcher-milestone" aria-pressed="false">◆</button>
           </div>
         </div>
+        <button type="button" class="mirror-save">Add goal</button>
       </div>
     `;
     root.appendChild(homeEl);
@@ -172,21 +152,42 @@ export function startLauncher(root: HTMLElement): void {
     const goalChips = homeEl.querySelector<HTMLElement>('.launcher-goal-chips')!;
     const effortChips = [...homeEl.querySelectorAll<HTMLButtonElement>('.launcher-effort')];
     const milestoneBtn = homeEl.querySelector<HTMLButtonElement>('.launcher-milestone')!;
+    const patternPicker = homeEl.querySelector<HTMLElement>('.mirror-pattern-picker')!;
+    const saveButton = homeEl.querySelector<HTMLButtonElement>('.mirror-save')!;
+    homeEl.querySelector('.mirror-editor-close')!.addEventListener('click', unmountHome);
+    homeEl.querySelector('.mirror-editor-backdrop')!.addEventListener('click', unmountHome);
 
-    let mode: 'goal' | 'action' = 'goal';
-    let selectedGoalId: string | null = null;
+    let mode: 'goal' | 'task' | 'action' = initialMode;
+    let selectedGoalId: string | null = initialGoalId;
     let selectedMinutes = 30;
     let isMilestone = false;
-    let pointerStart: { x: number; y: number; id: number } | null = null;
+    let selectedPattern = nextSlotIndex(data.goals) % 6;
 
     function syncMode(): void {
       const actionMode = mode === 'action';
       actionPanel.hidden = !actionMode;
-      input.placeholder = actionMode ? ACTION_PLACEHOLDER : GOAL_PLACEHOLDER;
-      input.setAttribute('aria-label', actionMode ? 'Log an action' : 'Add a goal');
+      goalChips.hidden = mode === 'goal';
+      patternPicker.hidden = mode !== 'goal';
+      saveButton.textContent = mode === 'goal' ? 'Add area' : mode === 'task' ? 'Add task' : 'Log effort';
+      input.placeholder = mode === 'goal' ? GOAL_PLACEHOLDER : mode === 'task' ? 'Name a task' : ACTION_PLACEHOLDER;
+      input.setAttribute('aria-label', mode === 'goal' ? 'Add an area' : mode === 'task' ? 'Add a task' : 'Log an action');
       input.maxLength = actionMode ? 140 : 60;
       modeButtons.forEach((btn) => btn.classList.toggle('active', btn.dataset.mode === mode));
-      if (actionMode) renderGoalChips();
+      if (mode !== 'goal') renderGoalChips();
+    }
+
+    for (let i = 0; i < 6; i++) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'mirror-pattern-option';
+      btn.textContent = ['✡', '✧', '☆', '☼', '⬡', '❀'][i];
+      btn.setAttribute('aria-label', `Pattern ${i + 1}`);
+      btn.setAttribute('aria-pressed', String(i === selectedPattern));
+      btn.addEventListener('click', () => {
+        selectedPattern = i;
+        patternPicker.querySelectorAll('button').forEach((el, index) => el.setAttribute('aria-pressed', String(index === i)));
+      });
+      patternPicker.appendChild(btn);
     }
 
     function syncEffort(): void {
@@ -205,7 +206,7 @@ export function startLauncher(root: HTMLElement): void {
       if (goals.length === 0) {
         const empty = document.createElement('div');
         empty.className = 'launcher-goal-empty';
-        empty.textContent = 'Add a goal first';
+        empty.textContent = 'Add an area first';
         goalChips.appendChild(empty);
         selectedGoalId = null;
         return;
@@ -234,7 +235,7 @@ export function startLauncher(root: HTMLElement): void {
 
     modeButtons.forEach((btn) => {
       btn.addEventListener('click', () => {
-        mode = (btn.dataset.mode as 'goal' | 'action') || 'goal';
+        mode = (btn.dataset.mode as 'goal' | 'task' | 'action') || 'goal';
         syncMode();
         input.value = '';
         input.focus();
@@ -254,40 +255,20 @@ export function startLauncher(root: HTMLElement): void {
       syncEffort();
     });
 
+    function save(): void {
+      if (mode === 'goal') void submitGoal(input, selectedPattern);
+      else if (mode === 'task') void submitTask(input, selectedGoalId);
+      else void submitAction(input, () => selectedGoalId, () => selectedMinutes, () => isMilestone);
+    }
+    saveButton.addEventListener('click', save);
     input.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter') return;
       e.preventDefault();
-      if (mode === 'goal') void submitGoal(input);
-      else void submitAction(input, () => selectedGoalId, () => selectedMinutes, () => isMilestone);
-    });
-
-    // Swipe left to open mirror.
-    homeEl.addEventListener('pointerdown', (e) => {
-      if (isBottomDeadZone(e.clientY)) return;
-      const target = e.target as HTMLElement;
-      if (target.closest('.launcher-home-input, .launcher-mode-btn, .launcher-goal-chip, .launcher-effort, .launcher-milestone')) return;
-      pointerStart = { x: e.clientX, y: e.clientY, id: e.pointerId };
-    });
-    homeEl.addEventListener('pointerup', (e) => {
-      if (!pointerStart || pointerStart.id !== e.pointerId) return;
-      const dx = e.clientX - pointerStart.x;
-      const dy = e.clientY - pointerStart.y;
-      pointerStart = null;
-      if (dx <= -80 && Math.abs(dx) > Math.abs(dy) * 1.2) {
-        navigate('#/mirror');
-      }
-    });
-    homeEl.addEventListener('pointercancel', () => {
-      pointerStart = null;
+      save();
     });
 
     syncEffort();
     syncMode();
-    startStatusBar();
-
-    homeEl.addEventListener('pointerup', (e) => {
-      if (handleDoubleTapSleep(e)) e.preventDefault();
-    });
   }
 
   function unmountHome(): void {
@@ -295,10 +276,9 @@ export function startLauncher(root: HTMLElement): void {
     placeholderTimer = 0;
     homeEl?.remove();
     homeEl = null;
-    stopStatusBar();
   }
 
-  async function submitGoal(input: HTMLInputElement): Promise<void> {
+  async function submitGoal(input: HTMLInputElement, pattern: number): Promise<void> {
     const raw = input.value.trim().slice(0, 60);
     if (!raw) return;
 
@@ -317,6 +297,7 @@ export function startLauncher(root: HTMLElement): void {
       color: PALETTE[slotIndex % PALETTE.length],
       createdAt: Date.now(),
       slotIndex,
+      pattern,
     };
 
     await db.saveGoal(goal);
@@ -324,6 +305,145 @@ export function startLauncher(root: HTMLElement): void {
     layout = buildLayout(data);
     input.value = '';
     flashPlaceholder(input, 'Added', GOAL_PLACEHOLDER);
+    refreshMirror();
+    focusGoal(goal.id);
+    unmountHome();
+  }
+
+  async function submitTask(input: HTMLInputElement, goalId: string | null): Promise<void> {
+    const text = input.value.trim().slice(0, 60);
+    if (!text || !goalId) return;
+    const current = await db.loadData();
+    if (!current.goals.some(g => g.id === goalId)) return;
+    const task: Task = { id: uid('task'), goalId, text, createdAt: Date.now() };
+    await db.saveTask(task);
+    data = { ...current, tasks: [...(current.tasks ?? []), task] };
+    layout = buildLayout(data);
+    refreshMirror();
+    unmountHome();
+    if (openAreaId === goalId) refreshArea();
+    else showArea(goalId);
+  }
+
+  function closeArea(updateHash = true): void {
+    cancelAnimationFrame(cameraRaf);
+    detachAspectInteraction?.();
+    detachAspectInteraction = null;
+    aspectRenderer?.destroy();
+    aspectRenderer = null;
+    aspectLayout = null;
+    areaEl?.remove();
+    areaEl = null;
+    openAreaId = null;
+    if (updateHash && location.hash.startsWith('#/mirror/area/')) history.replaceState(null, '', '#/mirror');
+  }
+
+  function buildAspectLayout(id: string): Layout | null {
+    const original = layout.goalById.get(id);
+    if (!original) return null;
+    const goal = { ...original, x: 0, y: 0 };
+    return {
+      goals: [goal], actions: [], goalById: new Map([[id, goal]]),
+      tasks: (layout.tasks ?? []).filter(t => t.task.goalId === id)
+        .map(t => ({ ...t, x: t.x - original.x, y: t.y - original.y })),
+      bounds: { minX: -90, minY: -90, maxX: 90, maxY: 135 },
+    };
+  }
+
+  function aspectFit(): Viewport {
+    const size = aspectRenderer?.getSize() ?? { width: innerWidth, height: innerHeight };
+    const zoom = Math.min(2.45, Math.max(1.4, (size.width - 48) / 145));
+    return { x: size.width / 2, y: Math.max(200, Math.min(size.height * 0.38, size.height - 280)), zoom };
+  }
+
+  function showArea(id: string, pushHistory = true): void {
+    const area = data.goals.find(g => g.id === id);
+    if (!area) return;
+    if (openAreaId === id && areaEl) { refreshArea(); return; }
+    closeArea(false);
+    if (pushHistory) history.pushState(null, '', `#/mirror/area/${encodeURIComponent(id)}`);
+    openAreaId = id;
+    areaEl = document.createElement('section');
+    areaEl.className = 'mirror-aspect-page';
+    areaEl.setAttribute('aria-label', `${area.name} tasks`);
+    const canvas = document.createElement('canvas');
+    canvas.className = 'stage mirror-aspect-canvas';
+    canvas.setAttribute('aria-label', `${area.name} task pattern`);
+    const top = document.createElement('div');
+    top.className = 'mirror-area-top';
+    const title = document.createElement('strong'); title.textContent = area.name;
+    const close = document.createElement('button'); close.type = 'button';
+    close.textContent = '‹'; close.setAttribute('aria-label', 'Back to mirror'); close.addEventListener('click', () => closeArea());
+    top.append(close, title);
+    const panel = document.createElement('div'); panel.className = 'mirror-aspect-panel';
+    const list = document.createElement('div'); list.className = 'mirror-task-list';
+    const add = document.createElement('button'); add.className = 'mirror-area-add';
+    add.textContent = '＋ Add task'; add.addEventListener('click', () => mountHome('task', id));
+    panel.append(list, add);
+    areaEl.append(canvas, top, panel);
+    root.appendChild(areaEl);
+    aspectLayout = buildAspectLayout(id);
+    aspectRenderer = createRenderer(canvas, { maxDpr: 1.5, staticCache: true, skillTree: true, showLabels: false });
+    aspectViewport = aspectFit();
+    aspectRenderer.update({ layout: aspectLayout!, viewport: aspectViewport, thenDate: 0, nowCutoff: null,
+      addedByGoal: new Map(), hoveredActionId: null });
+    requestAnimationFrame(() => {
+      if (!aspectRenderer || openAreaId !== id) return;
+      aspectViewport = aspectFit();
+      aspectRenderer.update({ viewport: aspectViewport });
+    });
+    detachAspectInteraction = attachInteraction({
+      canvas, getViewport: () => aspectViewport,
+      setViewport: next => { aspectViewport = next; aspectRenderer?.update({ viewport: next }); },
+      onTap: (x, y) => {
+        const rect = canvas.getBoundingClientRect();
+        let nearest: NonNullable<Layout['tasks']>[number] | null = null;
+        let distance = Infinity;
+        for (const entry of aspectLayout?.tasks ?? []) {
+          const d = Math.hypot(x - rect.left - (aspectViewport.x + entry.x * aspectViewport.zoom),
+            y - rect.top - (aspectViewport.y + entry.y * aspectViewport.zoom));
+          if (d < Math.max(18, aspectViewport.zoom * 9) && d < distance) { distance = d; nearest = entry; }
+        }
+        if (nearest && !nearest.task.completedAt) void completeTask(nearest.task.id);
+      },
+      onHover: () => {}, onLeave: () => {},
+      onGestureStart: () => cancelAnimationFrame(cameraRaf),
+      onResetView: () => { aspectViewport = aspectFit(); aspectRenderer?.update({ viewport: aspectViewport }); },
+      onInteractionChange: active => aspectRenderer?.setInteracting(active),
+    });
+    renderAreaTasks();
+  }
+
+  function refreshArea(): void {
+    if (!openAreaId || !aspectRenderer) return;
+    aspectLayout = buildAspectLayout(openAreaId);
+    if (aspectLayout) aspectRenderer.update({ layout: aspectLayout });
+    renderAreaTasks();
+  }
+
+  function renderAreaTasks(): void {
+    if (!areaEl || !openAreaId) return;
+    const tasks = (data.tasks ?? []).filter(t => t.goalId === openAreaId)
+      .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+    const list = areaEl.querySelector('.mirror-task-list')!;
+    list.replaceChildren();
+    const legacy = data.goals.find(g => g.id === openAreaId)?.completedAt ? 1 : 0;
+    const count = document.createElement('p'); count.className = 'mirror-area-count';
+    count.textContent = `${tasks.filter(t => t.completedAt).length + legacy} / ${tasks.length + legacy} completed`;
+    list.appendChild(count);
+    if (!tasks.length) {
+      const empty = document.createElement('p'); empty.className = 'mirror-area-empty';
+      empty.textContent = 'Add smaller goals or tasks to light up this pattern.';
+      list.appendChild(empty);
+    }
+    for (const task of tasks) {
+      const btn = document.createElement('button'); btn.type = 'button';
+      btn.className = 'mirror-task-item';
+      btn.textContent = `${task.completedAt ? '✦' : '◇'}  ${task.text}`;
+      btn.disabled = !!task.completedAt;
+      btn.addEventListener('click', () => void completeTask(task.id));
+      list.appendChild(btn);
+    }
   }
 
   async function submitAction(
@@ -356,6 +476,8 @@ export function startLauncher(root: HTMLElement): void {
     layout = buildLayout(data);
     input.value = '';
     flashPlaceholder(input, 'Logged', ACTION_PLACEHOLDER);
+    refreshMirror();
+    unmountHome();
   }
 
   function flashPlaceholder(input: HTMLInputElement, text: string, restore: string): void {
@@ -375,13 +497,19 @@ export function startLauncher(root: HTMLElement): void {
     mirrorEl.className = 'launcher-mirror';
     mirrorEl.innerHTML = `
       <canvas class="stage launcher-mirror-canvas" aria-label="Progress map"></canvas>
+      <header class="mirror-heading"><div><span>PROGRESS MIRROR</span><strong class="mirror-count"></strong></div><button class="mirror-add" aria-label="Add area or task">＋</button></header>
+      <p class="mirror-hint" aria-live="polite"></p>
       <div class="launcher-action-detail" hidden></div>
     `;
     root.appendChild(mirrorEl);
+    mirrorEl.querySelector('.mirror-add')!.addEventListener('click', () => mountHome());
+    updateMirrorSummary();
 
     const canvas = mirrorEl.querySelector<HTMLCanvasElement>('.launcher-mirror-canvas')!;
+    mirrorEl.addEventListener('pointerup', e => {
+      if (!(e.target as HTMLElement).closest('.mirror-editor')) handleDoubleTapSleep(e);
+    });
     const actionDetail = mirrorEl.querySelector<HTMLElement>('.launcher-action-detail')!;
-    let swipeStart: { x: number; y: number; t: number; id: number } | null = null;
     let actionDetailTimer = 0;
 
     function hideActionDetail(): void {
@@ -409,33 +537,6 @@ export function startLauncher(root: HTMLElement): void {
       }, 4000);
     }
 
-    // Allow all swipes across the full canvas.
-    canvas.addEventListener('pointerdown', (e) => {
-      if (isBottomDeadZone(e.clientY)) {
-        e.stopImmediatePropagation();
-        e.preventDefault();
-        return;
-      }
-      swipeStart = { x: e.clientX, y: e.clientY, t: performance.now(), id: e.pointerId };
-    }, { capture: true });
-
-    canvas.addEventListener('pointerup', (e) => {
-      if (!swipeStart || swipeStart.id !== e.pointerId) return;
-      const dx = e.clientX - swipeStart.x;
-      const dy = e.clientY - swipeStart.y;
-      const dt = performance.now() - swipeStart.t;
-      swipeStart = null;
-      // Swipe right to go back (quick, mostly horizontal). Navigating unmounts
-      // the mirror immediately, so any pan during the gesture is irrelevant.
-      if (dx >= 120 && Math.abs(dx) > Math.abs(dy) * 1.2 && dt < 500) {
-        if (enteredMirrorFromHome) history.back();
-        else location.hash = '#/';
-      }
-    }, { capture: true });
-
-    canvas.addEventListener('pointercancel', () => {
-      swipeStart = null;
-    }, { capture: true });
 
     const now = Date.now();
     const dataStart = computeDataStart(data, now);
@@ -443,8 +544,10 @@ export function startLauncher(root: HTMLElement): void {
 
     renderer = createRenderer(canvas, {
       debug,
-      maxDpr: 2,
+      maxDpr: 1.5,
       staticCache: true,
+      skillTree: true,
+      showTasks: false,
     });
 
     viewport = { x: 0, y: 0, zoom: 1 };
@@ -513,12 +616,17 @@ export function startLauncher(root: HTMLElement): void {
       },
       onHover: () => {},
       onTap: (clientX, clientY) => {
+        const goal = hitTestGoal(clientX, clientY);
+        if (goal) {
+          showArea(goal.goal.id);
+          return;
+        }
         const entry = hitTestAction(clientX, clientY);
         if (entry) showActionDetail(entry, clientX, clientY);
         else hideActionDetail();
       },
       onLeave: () => {},
-      onGestureStart: () => { hideActionDetail(); },
+      onGestureStart: () => { hideActionDetail(); cancelAnimationFrame(cameraRaf); },
       onResetView: () => {
         if (!renderer) return;
         const size = renderer.getSize();
@@ -530,24 +638,28 @@ export function startLauncher(root: HTMLElement): void {
         const goal = hitTestGoal(clientX, clientY);
         if (!goal) return;
         const name = goal.goal.name;
-        if (!confirm(`Remove goal "${name}" and its actions?`)) return;
+        if (!confirm(`Remove area "${name}" and all its tasks and actions?`)) return;
         void (async () => {
           await db.deleteGoal(goal.goal.id);
           await reloadData();
           refreshMirror();
+          closeArea();
         })();
       },
     });
   }
 
   function unmountMirror(): void {
+    stopStatusBar();
+    unmountHome();
+    closeArea();
+    cancelAnimationFrame(cameraRaf);
     detachInteraction?.();
     detachInteraction = null;
     renderer?.destroy();
     renderer = null;
     mirrorEl?.remove();
     mirrorEl = null;
-    stopStatusBar();
   }
 
   // --- screen switching ---
@@ -575,6 +687,7 @@ export function startLauncher(root: HTMLElement): void {
   }
 
   function refreshMirror(): void {
+    updateMirrorSummary();
     if (!renderer) return;
     const now = Date.now();
     const dataStart = computeDataStart(data, now);
@@ -589,18 +702,78 @@ export function startLauncher(root: HTMLElement): void {
   }
 
   // --- boot ---
+  function updateMirrorSummary(): void {
+    const count = mirrorEl?.querySelector('.mirror-count');
+    const legacy = data.goals.filter(g => g.completedAt).length;
+    const tasks = data.tasks ?? [];
+    if (count) count.textContent = `${tasks.filter(t => t.completedAt).length + legacy} / ${tasks.length + legacy} tasks · ${data.goals.length} areas`;
+    const hint = mirrorEl?.querySelector('.mirror-hint');
+    if (hint) hint.textContent = data.goals.length ? 'Tap a life aspect to see its goals' : 'Tap + to add your first area';
+  }
+
+  function focusGoal(id: string, animate = false): void {
+    const node = layout.goalById.get(id);
+    if (!node || !renderer) return;
+    cancelAnimationFrame(cameraRaf);
+    const { width, height } = renderer.getSize();
+    const from = { ...viewport };
+    const to = { x: width / 2 - node.x * viewport.zoom, y: height / 2 - node.y * viewport.zoom, zoom: viewport.zoom };
+    if (!animate || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      viewport = to; renderer.update({ viewport }); return;
+    }
+    const start = performance.now();
+    const frame = (now: number) => {
+      const t = Math.min(1, (now - start) / 850);
+      const ease = t * t * (3 - 2 * t);
+      viewport = { x: from.x + (to.x - from.x) * ease, y: from.y + (to.y - from.y) * ease, zoom: from.zoom };
+      renderer?.update({ viewport });
+      if (t < 1) cameraRaf = requestAnimationFrame(frame);
+    };
+    cameraRaf = requestAnimationFrame(frame);
+  }
+
+  const completing = new Set<string>();
+  async function completeTask(id: string): Promise<void> {
+    const task = data.tasks?.find(t => t.id === id);
+    if (!task || task.completedAt || completing.has(id)) return;
+    completing.add(id);
+    try {
+      await db.saveTask({ ...task, completedAt: Date.now() });
+      await reloadData();
+      refreshMirror();
+      if (openAreaId === task.goalId) refreshArea();
+      const area = layout.goalById.get(task.goalId);
+      const node = aspectLayout?.tasks?.find(t => t.task.id === id);
+      if (area && node && aspectRenderer && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        aspectRenderer.addEffect({ kind: 'ring', start: performance.now(), duration: 700, x: node.x, y: node.y, hue: area.goal.color });
+        const next = aspectLayout?.tasks?.find(t => !t.task.completedAt);
+        if (next) {
+          const start = performance.now();
+          aspectRenderer.addEffect({ kind: 'travel', start, duration: 850, x0: node.x, y0: node.y, x1: next.x, y1: next.y, hue: area.goal.color });
+          aspectRenderer.addEffect({ kind: 'ring', start: start + 850, duration: 500, x: next.x, y: next.y, hue: area.goal.color });
+          cancelAnimationFrame(cameraRaf);
+          const from = { ...aspectViewport };
+          const to = { ...from, x: from.x - next.x * from.zoom * 0.25, y: from.y - next.y * from.zoom * 0.25 };
+          const frame = (now: number) => {
+            const t = Math.min(1, (now - start) / 850);
+            const ease = t * t * (3 - 2 * t);
+            aspectViewport = { ...from, x: from.x + (to.x - from.x) * ease, y: from.y + (to.y - from.y) * ease };
+            aspectRenderer?.update({ viewport: aspectViewport });
+            if (t < 1) cameraRaf = requestAnimationFrame(frame);
+          };
+          cameraRaf = requestAnimationFrame(frame);
+        }
+      }
+    } catch {
+      const hint = mirrorEl?.querySelector('.mirror-hint');
+      if (hint) hint.textContent = 'Could not save task. Tap to retry.';
+    } finally {
+      completing.delete(id);
+    }
+  }
 
   window.addEventListener('hashchange', onHashChange);
 
-  const initial = normalizeHash(location.hash);
-  if (initial === '#/mirror') {
-    // Ensure Android Back returns to Home even when Mirror is opened directly.
-    enteredMirrorFromHome = true;
-    history.replaceState(null, '', '#/');
-    location.hash = '#/mirror';
-  } else if (location.hash !== initial) {
-    location.replace(initial);
-  } else {
-    void showScreen('home');
-  }
+  if (location.hash !== '#/mirror') history.replaceState(null, '', '#/mirror');
+  void showScreen('mirror');
 }

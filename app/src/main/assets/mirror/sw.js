@@ -1,4 +1,4 @@
-const CACHE_NAME = 'progress-mirror-v1';
+const CACHE_NAME = 'progress-mirror-v3';
 const CORE_ASSETS = [
   './',
   './index.html',

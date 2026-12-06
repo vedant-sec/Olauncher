@@ -4,6 +4,8 @@ export interface Goal {
   color: number; // HSL Hue (0 - 360)
   createdAt: number; // Timestamp (ms)
   slotIndex: number; // Deterministic position slot on the ring
+  completedAt?: number;
+  pattern?: number; // Magic-circle design (older goals use their slot index)
 }
 
 export interface Action {
@@ -17,9 +19,18 @@ export interface Action {
   isDemo?: boolean;
 }
 
+export interface Task {
+  id: string;
+  goalId: string;
+  text: string;
+  createdAt: number;
+  completedAt?: number;
+}
+
 export interface AppData {
   goals: Goal[];
   actions: Action[];
+  tasks?: Task[];
 }
 
 export interface LayoutGoal {
@@ -31,6 +42,8 @@ export interface LayoutGoal {
   outerRadius: number;
   totalMinutes: number;
   actionCount: number;
+  taskCount?: number;
+  completedTaskCount?: number;
 }
 
 export interface LayoutAction {
@@ -55,6 +68,7 @@ export interface Bounds {
 export interface Layout {
   goals: LayoutGoal[];
   actions: LayoutAction[];
+  tasks?: Array<{ task: Task; x: number; y: number }>;
   goalById: Map<string, LayoutGoal>;
   bounds: Bounds;
 }
@@ -84,6 +98,16 @@ export type Effect =
       duration: number;
       x: number;
       y: number;
+      hue: number;
+    }
+  | {
+      kind: 'travel';
+      start: number;
+      duration: number;
+      x0: number;
+      y0: number;
+      x1: number;
+      y1: number;
       hue: number;
     };
 

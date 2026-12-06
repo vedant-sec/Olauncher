@@ -1,0 +1,150 @@
+import { Layout } from '../types';
+
+const TAU = Math.PI * 2;
+function shape(ctx: CanvasRenderingContext2D, r: number, sides: number, offset = -Math.PI / 2): void {
+  ctx.beginPath();
+  for (let i = 0; i <= sides; i++) {
+    const a = offset + i * TAU / sides;
+    if (i) ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+    else ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+  }
+  ctx.closePath();
+}
+
+function star(ctx: CanvasRenderingContext2D, r: number, n: number, step: number): void {
+  for (let start = 0; start < step; start++) {
+    ctx.beginPath();
+    for (let i = 0; i <= n / step; i++) {
+      const a = -Math.PI / 2 + ((start + i * step) % n) * TAU / n;
+      if (i) ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+      else ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+    }
+    ctx.stroke();
+  }
+}
+
+export function drawSkillTree(ctx: CanvasRenderingContext2D, layout: Layout, showTasks = true, showLabels = true): void {
+  const tasksByGoal = new Map<string, NonNullable<Layout['tasks']>>();
+  for (const entry of layout.tasks ?? []) {
+    const list = tasksByGoal.get(entry.task.goalId) ?? [];
+    list.push(entry);
+    tasksByGoal.set(entry.task.goalId, list);
+  }
+  ctx.save();
+  ctx.lineWidth = 1;
+  // Thin branches join goals in creation order.
+  for (let i = 1; i < layout.goals.length; i++) {
+    const a = layout.goals[i - 1], b = layout.goals[i];
+    ctx.strokeStyle = '#3b3150';
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+    for (let k = 1; k < 5; k++) {
+      const x = a.x + (b.x - a.x) * k / 5;
+      const y = a.y + (b.y - a.y) * k / 5;
+      ctx.fillStyle = '#554563';
+      ctx.beginPath(); ctx.arc(x, y, 2.5, 0, TAU); ctx.fill();
+    }
+  }
+
+  for (const { goal, x, y, actionCount, taskCount = 0, completedTaskCount = 0 } of layout.goals) {
+    const areaTasks = tasksByGoal.get(goal.id) ?? [];
+    const legacy = goal.completedAt ? 1 : 0;
+    const total = taskCount + legacy;
+    const completed = completedTaskCount + legacy;
+    const progress = total ? completed / total : 0;
+    const hue = goal.color;
+    const pattern = (goal.pattern ?? goal.slotIndex) % 6;
+    ctx.save(); ctx.translate(x, y);
+    if (progress) {
+      const halo = ctx.createRadialGradient(0, 0, 8, 0, 0, 92);
+      halo.addColorStop(0, `hsla(${hue}, 100%, 70%, ${0.1 + 0.28 * progress})`);
+      halo.addColorStop(1, `hsla(${hue}, 100%, 70%, 0)`);
+      ctx.fillStyle = halo; ctx.fillRect(-92, -92, 184, 184);
+    }
+    function geometry(): void {
+    ctx.beginPath(); ctx.arc(0, 0, 67, 0, TAU); ctx.stroke();
+    for (const r of [61, 53, 20]) {
+      ctx.beginPath(); ctx.arc(0, 0, r, 0, TAU); ctx.stroke();
+    }
+    if (pattern === 0) { // alchemical hexagram
+      shape(ctx, 49, 3); ctx.stroke(); shape(ctx, 49, 3, Math.PI / 2); ctx.stroke();
+    } else if (pattern === 1) { // compass rose
+      star(ctx, 50, 8, 3);
+      for (let i = 0; i < 4; i++) {
+        ctx.rotate(Math.PI / 2);
+        ctx.beginPath(); ctx.ellipse(0, -37, 9, 16, 0, 0, TAU); ctx.stroke();
+      }
+    } else if (pattern === 2) { // five-point sigil
+      star(ctx, 48, 5, 2); shape(ctx, 45, 5); ctx.stroke();
+    } else if (pattern === 3) { // twelve-spoke clock
+      for (let i = 0; i < 12; i++) {
+        const a = i * TAU / 12;
+        ctx.beginPath(); ctx.moveTo(Math.cos(a) * 24, Math.sin(a) * 24);
+        ctx.lineTo(Math.cos(a) * 48, Math.sin(a) * 48); ctx.stroke();
+      }
+    } else if (pattern === 4) { // heptagonal lattice
+      shape(ctx, 48, 7); ctx.stroke(); star(ctx, 48, 7, 2);
+    } else { // orbital petals
+      for (let i = 0; i < 6; i++) {
+        ctx.rotate(TAU / 6);
+        ctx.beginPath(); ctx.ellipse(0, -35, 12, 20, 0, 0, TAU); ctx.stroke();
+      }
+    }
+    }
+    ctx.fillStyle = '#12101d';
+    ctx.beginPath(); ctx.arc(0, 0, 67, 0, TAU); ctx.fill();
+    ctx.strokeStyle = '#6c587b'; ctx.lineWidth = 1.2;
+    geometry();
+    if (progress > 0) {
+      ctx.save();
+      if (progress < 1) {
+        ctx.beginPath(); ctx.moveTo(0, 0);
+        ctx.arc(0, 0, 68, -Math.PI / 2, -Math.PI / 2 + TAU * progress);
+        ctx.closePath(); ctx.clip();
+      }
+      ctx.strokeStyle = `hsl(${hue}, 96%, 76%)`;
+      ctx.shadowColor = `hsl(${hue}, 100%, 68%)`;
+      ctx.shadowBlur = 11;
+      geometry();
+      ctx.restore();
+    }
+    ctx.strokeStyle = `hsl(${hue}, 94%, 72%)`;
+    ctx.lineWidth = 3;
+    if (progress) {
+      ctx.beginPath(); ctx.arc(0, 0, 72, -Math.PI / 2, -Math.PI / 2 + TAU * progress); ctx.stroke();
+    }
+    ctx.fillStyle = legacy ? `hsl(${hue}, 96%, 78%)` : '#746081';
+    ctx.beginPath(); ctx.arc(0, 0, 5, 0, TAU); ctx.fill();
+    for (const entry of showTasks ? areaTasks : []) {
+      const dx = entry.x - x, dy = entry.y - y;
+      const done = !!entry.task.completedAt;
+      ctx.beginPath(); ctx.arc(dx, dy, 6, 0, TAU);
+      ctx.fillStyle = done ? `hsl(${hue}, 98%, 85%)` : '#221a31';
+      ctx.fill();
+      ctx.strokeStyle = done ? `hsl(${hue}, 95%, 78%)` : '#ae8dc1';
+      ctx.lineWidth = 1.5; ctx.stroke();
+    }
+    // Logged actions become small jewels along the outer rim.
+    ctx.shadowBlur = 0;
+    for (let i = 0; i < Math.min(actionCount, 18); i++) {
+      const a = -Math.PI / 2 + i * TAU / Math.max(8, Math.min(actionCount, 18));
+      ctx.beginPath(); ctx.arc(Math.cos(a) * 72, Math.sin(a) * 72, 2.8, 0, TAU);
+      ctx.fillStyle = `hsl(${hue}, 90%, 75%)`; ctx.fill();
+    }
+    ctx.restore();
+    if (!showLabels) continue;
+    ctx.textAlign = 'center'; ctx.font = '13px system-ui';
+    ctx.fillStyle = progress ? '#f5eaff' : '#b5a9c2';
+    const words = goal.name.split(/\s+/);
+    const lines: string[] = []; let line = '';
+    for (const word of words) {
+      if (line && ctx.measureText(line + ' ' + word).width > 148) { lines.push(line); line = ''; }
+      line += (line ? ' ' : '') + word;
+    }
+    lines.push(line);
+    lines.slice(0, 2).forEach((text, i) => ctx.fillText(text, x, y + 86 + i * 17, 150));
+    ctx.font = '11px system-ui';
+    ctx.fillStyle = '#ae98c0';
+    ctx.fillText(`${completed} / ${total} tasks`, x, y + 120, 150);
+  }
+  ctx.restore();
+}
