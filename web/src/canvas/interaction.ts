@@ -16,6 +16,8 @@ export interface InteractionOptions {
   onResetView: () => void;
   onInteractionChange?: (active: boolean) => void;
   onLongPress?: (clientX: number, clientY: number) => void;
+  onLongPressMove?: (clientX: number, clientY: number) => void;
+  onLongPressEnd?: (clientX: number, clientY: number) => void;
 }
 
 const MIN_ZOOM = 0.22;
@@ -51,6 +53,10 @@ export function attachInteraction(options: InteractionOptions): () => void {
     const pts = [...pointers.values()];
     if (pts.length < 2) return;
     const [a, b] = pts;
+    if (longPressed) {
+      options.onLongPressEnd?.(a.x, a.y);
+      longPressed = false;
+    }
     const vp = getViewport();
     pinch = {
       dist: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)),
@@ -86,6 +92,7 @@ export function attachInteraction(options: InteractionOptions): () => void {
             longPressed = true;
             dragStart.moved = true; // prevent tap/pan after long press
             options.onLongPress?.(x, y);
+            setGestureActive(true);
           }
         }, 500);
       }
@@ -107,6 +114,11 @@ export function attachInteraction(options: InteractionOptions): () => void {
 
     point.x = event.clientX;
     point.y = event.clientY;
+
+    if (longPressed && pointers.size === 1) {
+      options.onLongPressMove?.(event.clientX, event.clientY);
+      return;
+    }
 
     if (pointers.size >= 2 && pinch) {
       const pts = [...pointers.values()];
@@ -154,11 +166,17 @@ export function attachInteraction(options: InteractionOptions): () => void {
   }
 
   function onPointerUp(event: PointerEvent): void {
+    let processed = false;
     if (pendingMove && pendingMove.pointerId === event.pointerId) {
       cancelAnimationFrame(moveRaf);
       moveRaf = 0;
       pendingMove = null;
       processPointerMove(event);
+      processed = true;
+    }
+    if (longPressed && pointers.size === 1) {
+      if (!processed) options.onLongPressMove?.(event.clientX, event.clientY);
+      options.onLongPressEnd?.(event.clientX, event.clientY);
     }
     cancelLongPress();
     const wasSingle = pointers.size === 1;

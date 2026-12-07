@@ -1,4 +1,5 @@
 import { Layout } from '../types';
+import { effortBranch, taskBranch } from './taskBranches';
 
 const TAU = Math.PI * 2;
 function shape(ctx: CanvasRenderingContext2D, r: number, sides: number, offset = -Math.PI / 2): void {
@@ -23,7 +24,7 @@ function star(ctx: CanvasRenderingContext2D, r: number, n: number, step: number)
   }
 }
 
-export function drawSkillTree(ctx: CanvasRenderingContext2D, layout: Layout, showTasks = true, showLabels = true): void {
+export function drawSkillTree(ctx: CanvasRenderingContext2D, layout: Layout, showTasks = true, showLabels = true, showCounts = true): void {
   const tasksByGoal = new Map<string, NonNullable<Layout['tasks']>>();
   for (const entry of layout.tasks ?? []) {
     const list = tasksByGoal.get(entry.task.goalId) ?? [];
@@ -32,10 +33,13 @@ export function drawSkillTree(ctx: CanvasRenderingContext2D, layout: Layout, sho
   }
   ctx.save();
   ctx.lineWidth = 1;
-  // Thin branches join goals in creation order.
-  for (let i = 1; i < layout.goals.length; i++) {
-    const a = layout.goals[i - 1], b = layout.goals[i];
-    ctx.strokeStyle = '#3b3150';
+  // The main mirror keeps its constellation; subgoals connect only when chosen.
+  const links = layout.subgoalLinks === undefined
+    ? layout.goals.slice(1).map((g, i) => ({ a: layout.goals[i], b: g }))
+    : layout.subgoalLinks.map(link => ({ a: layout.goalById.get(link.from), b: layout.goalById.get(link.to) }));
+  for (const { a, b } of links) {
+    if (!a || !b) continue;
+    ctx.strokeStyle = layout.subgoalLinks ? '#8065a5' : '#3b3150';
     ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
     for (let k = 1; k < 5; k++) {
       const x = a.x + (b.x - a.x) * k / 5;
@@ -50,7 +54,9 @@ export function drawSkillTree(ctx: CanvasRenderingContext2D, layout: Layout, sho
     const legacy = goal.completedAt ? 1 : 0;
     const total = taskCount + legacy;
     const completed = completedTaskCount + legacy;
-    const progress = total ? completed / total : 0;
+    const steps = layout.subgoalSteps?.get(goal.id) ?? [];
+    const stepProgress = steps.length ? (steps.filter(s => s.completedAt).length + (goal.completedAt ? 1 : 0)) / (steps.length + 1) : 0;
+    const progress = layout.subgoalSteps ? stepProgress : total ? completed / total : 0;
     const hue = goal.color;
     const pattern = (goal.pattern ?? goal.slotIndex) % 6;
     ctx.save(); ctx.translate(x, y);
@@ -112,6 +118,14 @@ export function drawSkillTree(ctx: CanvasRenderingContext2D, layout: Layout, sho
     if (progress) {
       ctx.beginPath(); ctx.arc(0, 0, 72, -Math.PI / 2, -Math.PI / 2 + TAU * progress); ctx.stroke();
     }
+    if (goal.targetAt && goal.targetAt > goal.createdAt) {
+      const elapsed = Math.max(0, Math.min(1, (Date.now() - goal.createdAt) / (goal.targetAt - goal.createdAt)));
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#463c54';
+      ctx.beginPath(); ctx.arc(0, 0, 80, -Math.PI / 2, -Math.PI / 2 + TAU); ctx.stroke();
+      ctx.strokeStyle = `hsla(${hue}, 95%, 76%, ${0.26 + progress * 0.74})`;
+      ctx.beginPath(); ctx.arc(0, 0, 80, -Math.PI / 2, -Math.PI / 2 + TAU * elapsed); ctx.stroke();
+    }
     ctx.fillStyle = legacy ? `hsl(${hue}, 96%, 78%)` : '#746081';
     ctx.beginPath(); ctx.arc(0, 0, 5, 0, TAU); ctx.fill();
     for (const entry of showTasks ? areaTasks : []) {
@@ -142,9 +156,37 @@ export function drawSkillTree(ctx: CanvasRenderingContext2D, layout: Layout, sho
     }
     lines.push(line);
     lines.slice(0, 2).forEach((text, i) => ctx.fillText(text, x, y + 86 + i * 17, 150));
-    ctx.font = '11px system-ui';
-    ctx.fillStyle = '#ae98c0';
-    ctx.fillText(`${completed} / ${total} tasks`, x, y + 120, 150);
+    if (showCounts) {
+      ctx.font = '11px system-ui';
+      ctx.fillStyle = '#ae98c0';
+      ctx.fillText(`${completed} / ${total} tasks`, x, y + 120, 150);
+    }
+    if (steps.length) {
+      ctx.save();
+      steps.forEach((step, i) => {
+        const point = taskBranch(x, y, i, steps.length);
+        ctx.strokeStyle = step.completedAt ? `hsla(${hue}, 90%, 72%, 0.8)` : '#594769';
+        ctx.lineWidth = 1.7;
+        ctx.beginPath(); ctx.moveTo(x + point.dx * 72, y + point.dy * 72); ctx.lineTo(point.x, point.y); ctx.stroke();
+        ctx.beginPath(); ctx.arc(point.x, point.y, 11, 0, TAU);
+        ctx.fillStyle = step.completedAt ? `hsl(${hue}, 95%, 70%)` : '#241a32'; ctx.fill();
+        ctx.strokeStyle = `hsl(${hue}, 65%, 72%)`; ctx.stroke();
+        const label = step.text.length > 15 ? `${step.text.slice(0, 14)}…` : step.text;
+        ctx.textAlign = point.dx > 0.3 ? 'left' : point.dx < -0.3 ? 'right' : 'center';
+        ctx.font = '11px system-ui'; ctx.fillStyle = step.completedAt ? '#f3e2ff' : '#c2adce';
+        ctx.fillText(label, point.x + point.dx * 17, point.y + point.dy * 18 + 4, 118);
+        (step.efforts ?? []).forEach((effort, j) => {
+          const tip = effortBranch(point.x, point.y, point.dx, point.dy, j);
+          ctx.strokeStyle = effort.completedAt ? `hsla(${hue}, 90%, 78%, 0.75)` : '#584465';
+          ctx.lineWidth = 1; ctx.beginPath();
+          ctx.moveTo(point.x + point.dx * 12, point.y + point.dy * 12);
+          ctx.lineTo(tip.x, tip.y); ctx.stroke();
+          ctx.beginPath(); ctx.arc(tip.x, tip.y, 6, 0, TAU);
+          ctx.fillStyle = effort.completedAt ? `hsl(${hue}, 95%, 76%)` : '#251b35'; ctx.fill(); ctx.stroke();
+        });
+      });
+      ctx.restore();
+    }
   }
   ctx.restore();
 }

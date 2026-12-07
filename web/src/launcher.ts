@@ -2,6 +2,7 @@ import { Action, AppData, Goal, Layout, Task, Viewport } from './types';
 import { buildSkillTree as buildLayout } from './layout/skillTree';
 import { createRenderer, Renderer } from './canvas/renderer';
 import { attachInteraction } from './canvas/interaction';
+import { effortBranch, taskBranch } from './canvas/taskBranches';
 import { db } from './storage/db';
 import { uid } from './core/meta';
 import { DAY, presetThenDate } from './core/time';
@@ -46,23 +47,93 @@ export function startLauncher(root: HTMLElement): void {
   let placeholderTimer = 0;
   let enteredMirrorFromHome = false;
   let cameraRaf = 0;
-  let lastTapAt = 0;
-
-  function handleDoubleTapSleep(e: PointerEvent): void {
-    if (e.pointerType !== 'touch') return;
-    const now = performance.now();
-    const bridge = (window as unknown as { SleepBridge?: { onSleep: () => void } }).SleepBridge;
-    if (lastTapAt && now - lastTapAt < 350 && bridge) {
-      bridge.onSleep();
-      lastTapAt = 0;
-    } else lastTapAt = now;
-  }
+  let draggingSubgoal: { id: string; startX: number; startY: number; offsetX: number; offsetY: number; moved: boolean } | null = null;
+  let subgoalMenu: HTMLElement | null = null;
+  let subgoalTasksPanel: HTMLElement | null = null;
+  let connectingFrom: string | null = null;
+  let overlay: HTMLElement | null = null;
+  let draggingGoal: { id: string; startX: number; startY: number; offsetX: number; offsetY: number; moved: boolean } | null = null;
+  let goalMenu: HTMLElement | null = null;
 
   // --- shared data ---
 
   async function reloadData(): Promise<void> {
     data = await db.loadData();
     layout = buildLayout(data);
+  }
+
+  function closeOverlay(): void { overlay?.remove(); overlay = null; }
+
+  function showTargetEditor(record: Goal | Task, save: (targetAt?: number, targetLabel?: string) => Promise<void>): void {
+    closeOverlay();
+    const panel = document.createElement('div'); panel.className = 'mirror-overlay mirror-target-editor';
+    panel.setAttribute('role', 'dialog'); panel.setAttribute('aria-label', `Target for ${'name' in record ? record.name : record.text}`);
+    const title = document.createElement('strong'); title.textContent = `Target · ${'name' in record ? record.name : record.text}`;
+    const info = document.createElement('p'); info.textContent = 'Optional. A direction, not a deadline warning.';
+    const month = document.createElement('button'); month.textContent = 'This month';
+    const semester = document.createElement('button'); semester.textContent = 'This semester';
+    const date = document.createElement('input'); date.type = 'date'; date.setAttribute('aria-label', 'Custom target date');
+    const custom = document.createElement('button'); custom.textContent = 'Choose date';
+    const clear = document.createElement('button'); clear.textContent = 'No target';
+    const cancel = document.createElement('button'); cancel.textContent = 'Cancel';
+    const choose = (at?: number, label?: string) => void save(at, label).then(closeOverlay);
+    month.addEventListener('click', () => {
+      const now = new Date(); choose(new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59).getTime(), 'This month');
+    });
+    semester.addEventListener('click', () => {
+      const now = new Date(); choose(new Date(now.getFullYear(), now.getMonth() < 6 ? 6 : 12, 0, 23, 59, 59).getTime(), 'This semester');
+    });
+    custom.addEventListener('click', () => {
+      if (date.value) choose(new Date(`${date.value}T23:59:59`).getTime(), undefined);
+    });
+    clear.addEventListener('click', () => choose()); cancel.addEventListener('click', closeOverlay);
+    panel.append(title, info, month, semester, date, custom, clear, cancel);
+    root.appendChild(panel); overlay = panel;
+  }
+
+  function formatTarget(record: Goal | Task): string {
+    return record.targetAt ? `${record.targetLabel ? `${record.targetLabel} · ` : ''}${new Date(record.targetAt).toLocaleDateString()}` : 'Whenever you’re ready';
+  }
+
+  function progressText(goalId: string, taskId?: string): { now: string; next: string; target: string; history: string[] } {
+    const goal = data.goals.find(g => g.id === goalId);
+    const subgoals = (data.tasks ?? []).filter(t => t.goalId === goalId);
+    const task = subgoals.find(t => t.id === taskId);
+    const steps = task ? task.steps ?? [] : subgoals.flatMap(t => t.steps ?? []);
+    const efforts = steps.flatMap(s => s.efforts ?? []);
+    const done = task ? steps.filter(s => s.completedAt).length : subgoals.filter(t => t.completedAt).length;
+    const total = task ? steps.length : subgoals.length;
+    const next = steps.find(s => !s.completedAt)?.text ?? efforts.find(e => !e.completedAt)?.text
+      ?? (!task ? subgoals.find(t => !t.completedAt)?.text : undefined) ?? 'Keep going at your pace';
+    const dated = [
+      ...subgoals.filter(t => !task || task.id === t.id).map(t => ({ text: `Subgoal · ${t.text}`, at: t.completedAt ?? t.createdAt })),
+      ...steps.map(s => ({ text: `Task · ${s.text}`, at: s.completedAt ?? s.createdAt })),
+      ...efforts.map(e => ({ text: `Effort · ${e.text}`, at: e.completedAt ?? e.createdAt })),
+      ...(!task ? data.actions.filter(a => a.goalId === goalId).map(a => ({ text: a.text, at: a.timestamp })) : []),
+    ].filter(event => !!event.at).sort((a, b) => b.at! - a.at!);
+    return { now: `${done} / ${total} ${task ? 'tasks' : 'subgoals'} complete`, next, target: formatTarget(task ?? goal!),
+      history: dated.map(e => `${new Date(e.at!).toLocaleDateString()} · ${e.text}`) };
+  }
+
+  function showProgressView(goalId: string, taskId?: string): void {
+    closeOverlay();
+    const details = progressText(goalId, taskId);
+    const panel = document.createElement('div'); panel.className = 'mirror-overlay mirror-progress-view';
+    panel.setAttribute('role', 'dialog'); panel.setAttribute('aria-label', 'Progress and timeline');
+    const title = document.createElement('strong'); title.textContent = taskId
+      ? (data.tasks ?? []).find(t => t.id === taskId)?.text ?? 'Subgoal' : data.goals.find(g => g.id === goalId)?.name ?? 'Area';
+    const strip = document.createElement('div'); strip.className = 'mirror-progress-strip';
+    for (const [key, value] of [['Now', details.now], ['Next', details.next], ['Target', details.target]]) {
+      const cell = document.createElement('div'); const label = document.createElement('small'); label.textContent = key;
+      const text = document.createElement('span'); text.textContent = value; cell.append(label, text); strip.appendChild(cell);
+    }
+    const timeline = document.createElement('button'); timeline.textContent = 'Timeline';
+    const history = document.createElement('div'); history.className = 'mirror-progress-history'; history.hidden = true;
+    for (const entry of details.history) { const row = document.createElement('p'); row.textContent = entry; history.appendChild(row); }
+    if (!details.history.length) { const empty = document.createElement('p'); empty.textContent = 'Your story starts here.'; history.appendChild(empty); }
+    timeline.addEventListener('click', () => { history.hidden = !history.hidden; });
+    const close = document.createElement('button'); close.textContent = 'Close'; close.addEventListener('click', closeOverlay);
+    panel.append(title, strip, timeline, history, close); root.appendChild(panel); overlay = panel;
   }
 
   function fitView(canvasW: number, canvasH: number): Viewport {
@@ -306,6 +377,7 @@ export function startLauncher(root: HTMLElement): void {
     input.value = '';
     flashPlaceholder(input, 'Added', GOAL_PLACEHOLDER);
     refreshMirror();
+    closeArea();
     focusGoal(goal.id);
     unmountHome();
   }
@@ -321,11 +393,27 @@ export function startLauncher(root: HTMLElement): void {
     layout = buildLayout(data);
     refreshMirror();
     unmountHome();
-    if (openAreaId === goalId) refreshArea();
-    else showArea(goalId);
+    if (openAreaId === goalId) {
+      refreshArea();
+      const node = aspectLayout?.goalById.get(task.id);
+      if (node && aspectRenderer) {
+        const size = aspectRenderer.getSize();
+        aspectViewport = { ...aspectViewport,
+          x: size.width / 2 - (aspectLayout?.goals.length === 1 ? node.x * aspectViewport.zoom : 0),
+          y: size.height * 0.42 - node.y * aspectViewport.zoom };
+        aspectRenderer.update({ viewport: aspectViewport });
+      }
+    } else showArea(goalId);
   }
 
   function closeArea(updateHash = true): void {
+    closeOverlay();
+    draggingSubgoal = null;
+    connectingFrom = null;
+    subgoalMenu?.remove();
+    subgoalMenu = null;
+    subgoalTasksPanel?.remove();
+    subgoalTasksPanel = null;
     cancelAnimationFrame(cameraRaf);
     detachAspectInteraction?.();
     detachAspectInteraction = null;
@@ -339,21 +427,37 @@ export function startLauncher(root: HTMLElement): void {
   }
 
   function buildAspectLayout(id: string): Layout | null {
-    const original = layout.goalById.get(id);
-    if (!original) return null;
-    const goal = { ...original, x: 0, y: 0 };
-    return {
-      goals: [goal], actions: [], goalById: new Map([[id, goal]]),
-      tasks: (layout.tasks ?? []).filter(t => t.task.goalId === id)
-        .map(t => ({ ...t, x: t.x - original.x, y: t.y - original.y })),
-      bounds: { minX: -90, minY: -90, maxX: 90, maxY: 135 },
-    };
+    const area = data.goals.find(g => g.id === id);
+    if (!area) return null;
+    const goals: Goal[] = (data.tasks ?? []).filter(t => t.goalId === id)
+      .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
+      .map((task, index) => ({
+        id: task.id, name: task.text, createdAt: task.createdAt, completedAt: task.completedAt,
+        slotIndex: index, color: (area.color + index * 27) % 360,
+        pattern: ((area.pattern ?? area.slotIndex) + index) % 6,
+        mapX: task.mapX, mapY: task.mapY,
+        targetAt: task.targetAt, targetLabel: task.targetLabel,
+      }));
+    const result = buildLayout({ goals, actions: [], tasks: [] });
+    const ids = new Set(goals.map(g => g.id));
+    result.subgoalLinks = (data.tasks ?? []).filter(t => t.goalId === id).flatMap(t =>
+      (t.connectedTo ?? []).filter(other => other !== t.id && ids.has(other)).map(other => ({ from: t.id, to: other })));
+    result.subgoalSteps = new Map((data.tasks ?? []).filter(t => t.goalId === id).map(t => [t.id, t.steps ?? []]));
+    return result;
   }
 
   function aspectFit(): Viewport {
     const size = aspectRenderer?.getSize() ?? { width: innerWidth, height: innerHeight };
-    const zoom = Math.min(2.45, Math.max(1.4, (size.width - 48) / 145));
-    return { x: size.width / 2, y: Math.max(200, Math.min(size.height * 0.38, size.height - 280)), zoom };
+    const bounds = aspectLayout?.bounds ?? { minX: -210, maxX: 210, minY: -90, maxY: 420 };
+    const active = aspectLayout?.goals.find(g => !g.goal.completedAt && (aspectLayout?.subgoalSteps?.get(g.goal.id)?.length ?? 0) > 0);
+    if (active) {
+      const zoom = Math.min(0.8, (size.width - 24) / 460);
+      return { x: size.width / 2 - active.x * zoom, y: size.height * 0.48 - active.y * zoom, zoom };
+    }
+    const zoom = Math.max(0.8, Math.min(1.1, (size.width - 28) / 350));
+    const first = aspectLayout?.goals.length === 1 ? aspectLayout.goals[0] : null;
+    return { x: size.width / 2 - (first?.x ?? 0) * zoom,
+      y: Math.min(size.height * 0.39, 320) - bounds.minY * zoom, zoom };
   }
 
   function showArea(id: string, pushHistory = true): void {
@@ -365,25 +469,30 @@ export function startLauncher(root: HTMLElement): void {
     openAreaId = id;
     areaEl = document.createElement('section');
     areaEl.className = 'mirror-aspect-page';
-    areaEl.setAttribute('aria-label', `${area.name} tasks`);
+    areaEl.setAttribute('aria-label', `${area.name} subgoal mirror`);
     const canvas = document.createElement('canvas');
     canvas.className = 'stage mirror-aspect-canvas';
-    canvas.setAttribute('aria-label', `${area.name} task pattern`);
+    canvas.setAttribute('aria-label', `${area.name} subgoal map`);
     const top = document.createElement('div');
     top.className = 'mirror-area-top';
     const title = document.createElement('strong'); title.textContent = area.name;
     const close = document.createElement('button'); close.type = 'button';
     close.textContent = '‹'; close.setAttribute('aria-label', 'Back to mirror'); close.addEventListener('click', () => closeArea());
-    top.append(close, title);
-    const panel = document.createElement('div'); panel.className = 'mirror-aspect-panel';
-    const list = document.createElement('div'); list.className = 'mirror-task-list';
+    const summary = document.createElement('span'); summary.className = 'mirror-aspect-count';
     const add = document.createElement('button'); add.className = 'mirror-area-add';
-    add.textContent = '＋ Add task'; add.addEventListener('click', () => mountHome('task', id));
-    panel.append(list, add);
-    areaEl.append(canvas, top, panel);
+    add.textContent = '＋'; add.setAttribute('aria-label', 'Add a subgoal');
+    add.addEventListener('click', () => mountHome('task', id));
+    const heading = document.createElement('div'); heading.className = 'mirror-aspect-heading';
+    heading.append(title, summary);
+    top.append(close, heading, add);
+    const hint = document.createElement('p'); hint.className = 'mirror-aspect-hint';
+    const timeStrip = document.createElement('button'); timeStrip.type = 'button';
+    timeStrip.className = 'mirror-time-strip'; timeStrip.setAttribute('aria-label', 'Open Now Next Target and Timeline');
+    timeStrip.addEventListener('click', () => showProgressView(id));
+    areaEl.append(canvas, top, timeStrip, hint);
     root.appendChild(areaEl);
     aspectLayout = buildAspectLayout(id);
-    aspectRenderer = createRenderer(canvas, { maxDpr: 1.5, staticCache: true, skillTree: true, showLabels: false });
+    aspectRenderer = createRenderer(canvas, { maxDpr: 1.5, staticCache: true, skillTree: true, showTasks: false, showCounts: false });
     aspectViewport = aspectFit();
     aspectRenderer.update({ layout: aspectLayout!, viewport: aspectViewport, thenDate: 0, nowCutoff: null,
       addedByGoal: new Map(), hoveredActionId: null });
@@ -392,58 +501,374 @@ export function startLauncher(root: HTMLElement): void {
       aspectViewport = aspectFit();
       aspectRenderer.update({ viewport: aspectViewport });
     });
+    function hitTestSubgoal(x: number, y: number): Layout['goals'][number] | null {
+      const rect = canvas.getBoundingClientRect();
+      let nearest: Layout['goals'][number] | null = null;
+      let distance = Infinity;
+      for (const entry of aspectLayout?.goals ?? []) {
+        const d = Math.hypot(x - rect.left - (aspectViewport.x + entry.x * aspectViewport.zoom),
+          y - rect.top - (aspectViewport.y + entry.y * aspectViewport.zoom));
+        if (d < Math.max(28, aspectViewport.zoom * 67 + 8) && d < distance) { distance = d; nearest = entry; }
+      }
+      return nearest;
+    }
+    function hideSubgoalMenu(): void {
+      subgoalMenu?.remove();
+      subgoalMenu = null;
+    }
+    async function saveSubgoal(task: Task): Promise<void> {
+      await db.saveTask(task);
+      await reloadData();
+      refreshMirror();
+      refreshArea();
+    }
+    function closeTasksPanel(): void {
+      subgoalTasksPanel?.remove();
+      subgoalTasksPanel = null;
+    }
+    function showTasksPanel(id: string): void {
+      closeTasksPanel();
+      const task = (data.tasks ?? []).find(t => t.id === id && t.goalId === openAreaId);
+      if (!task || !areaEl) return;
+      const node = aspectLayout?.goalById.get(id);
+      if (node && aspectRenderer) {
+        const size = aspectRenderer.getSize();
+        const zoom = Math.min(aspectViewport.zoom, 0.8);
+        aspectViewport = { x: size.width / 2 - node.x * zoom, y: size.height * 0.42 - node.y * zoom, zoom };
+        aspectRenderer.update({ viewport: aspectViewport });
+      }
+      const panel = document.createElement('div');
+      panel.className = 'mirror-steps-panel';
+      panel.setAttribute('role', 'dialog');
+      panel.setAttribute('aria-label', `${task.text} tasks`);
+      const header = document.createElement('div'); header.className = 'mirror-steps-header';
+      const title = document.createElement('strong'); title.textContent = task.text;
+      const close = document.createElement('button'); close.type = 'button'; close.textContent = '×';
+      close.setAttribute('aria-label', 'Close tasks'); close.addEventListener('click', closeTasksPanel);
+      header.append(title, close);
+      const count = document.createElement('p'); count.className = 'mirror-steps-count';
+      const list = document.createElement('div'); list.className = 'mirror-steps-list';
+      const form = document.createElement('form'); form.className = 'mirror-steps-form';
+      const input = document.createElement('input'); input.type = 'text'; input.maxLength = 100;
+      input.placeholder = 'Add a small step…'; input.setAttribute('aria-label', 'New task');
+      const add = document.createElement('button'); add.type = 'submit'; add.textContent = '＋';
+      add.setAttribute('aria-label', 'Add task'); form.append(input, add);
+      panel.append(header, count, list, form);
+      areaEl.appendChild(panel); subgoalTasksPanel = panel;
+      function render(): void {
+        const current = (data.tasks ?? []).find(t => t.id === id);
+        if (!current) { closeTasksPanel(); return; }
+        const steps = current.steps ?? [];
+        count.textContent = `${steps.filter(s => s.completedAt).length} / ${steps.length} tasks complete`;
+        list.replaceChildren();
+        if (!steps.length) {
+          const empty = document.createElement('p'); empty.textContent = 'Add tasks to grow branches around this subgoal.';
+          empty.className = 'mirror-steps-empty'; list.appendChild(empty);
+        }
+        for (const step of steps) {
+          const group = document.createElement('div'); group.className = 'mirror-step-group';
+          const row = document.createElement('div'); row.className = 'mirror-step-row';
+          const toggle = document.createElement('button'); toggle.type = 'button';
+          toggle.className = 'mirror-step-toggle'; toggle.textContent = '';
+          toggle.setAttribute('aria-label', `${step.completedAt ? 'Mark incomplete' : 'Complete'} ${step.text}`);
+          const label = document.createElement('span'); label.textContent = step.text;
+          if (step.completedAt) row.classList.add('done');
+          toggle.addEventListener('click', () => void updateStep(id, step.id, !step.completedAt).then(render));
+          const extend = document.createElement('button'); extend.type = 'button'; extend.textContent = '＋ effort';
+          extend.className = 'mirror-step-extend'; extend.setAttribute('aria-label', `Add effort to ${step.text}`);
+          extend.addEventListener('click', () => {
+            if (group.querySelector('form')) return;
+            const effortForm = document.createElement('form'); effortForm.className = 'mirror-steps-form mirror-effort-form';
+            const effortInput = document.createElement('input'); effortInput.type = 'text'; effortInput.maxLength = 100;
+            effortInput.placeholder = 'A small effort…'; effortInput.setAttribute('aria-label', `New effort for ${step.text}`);
+            const save = document.createElement('button'); save.type = 'submit'; save.textContent = '＋';
+            effortForm.append(effortInput, save); group.appendChild(effortForm); effortInput.focus();
+            effortForm.addEventListener('submit', e => {
+              e.preventDefault();
+              const answer = effortInput.value.trim();
+              if (!answer) return;
+              save.disabled = true;
+              void (async () => {
+                const latest = (data.tasks ?? []).find(t => t.id === id);
+                if (!latest) return;
+                await saveSubgoal({ ...latest, steps: (latest.steps ?? []).map(s => s.id === step.id
+                  ? { ...s, efforts: [...(s.efforts ?? []), { id: uid('effort'), text: answer, createdAt: Date.now() }] } : s) });
+                render();
+              })();
+            });
+          });
+          const remove = document.createElement('button'); remove.type = 'button'; remove.textContent = '×';
+          remove.setAttribute('aria-label', `Delete ${step.text}`);
+          remove.addEventListener('click', () => void (async () => {
+            const latest = (data.tasks ?? []).find(t => t.id === id);
+            if (!latest) return;
+            await saveSubgoal({ ...latest, steps: (latest.steps ?? []).filter(s => s.id !== step.id) });
+            render();
+          })());
+          row.append(toggle, label, extend, remove); group.appendChild(row);
+          for (const effort of step.efforts ?? []) {
+            const child = document.createElement('div'); child.className = `mirror-effort-row${effort.completedAt ? ' done' : ''}`;
+            const bubble = document.createElement('button'); bubble.type = 'button'; bubble.className = 'mirror-step-toggle';
+            bubble.setAttribute('aria-label', `${effort.completedAt ? 'Mark incomplete' : 'Complete'} ${effort.text}`);
+            bubble.addEventListener('click', () => void updateEffort(id, step.id, effort.id, !effort.completedAt).then(render));
+            const name = document.createElement('span'); name.textContent = effort.text;
+            const drop = document.createElement('button'); drop.type = 'button'; drop.textContent = '×';
+            drop.setAttribute('aria-label', `Delete ${effort.text}`);
+            drop.addEventListener('click', () => void (async () => {
+              const latest = (data.tasks ?? []).find(t => t.id === id);
+              if (!latest) return;
+              await saveSubgoal({ ...latest, steps: (latest.steps ?? []).map(s => s.id === step.id
+                ? { ...s, efforts: (s.efforts ?? []).filter(e => e.id !== effort.id) } : s) }); render();
+            })());
+            child.append(bubble, name, drop); group.appendChild(child);
+          }
+          list.appendChild(group);
+        }
+      }
+      form.addEventListener('submit', e => {
+        e.preventDefault();
+        const text = input.value.trim();
+        const current = (data.tasks ?? []).find(t => t.id === id);
+        if (!text || !current) return;
+        add.disabled = true;
+        void (async () => {
+          try {
+            await saveSubgoal({ ...current, steps: [...(current.steps ?? []), { id: uid('step'), text, createdAt: Date.now() }] });
+            input.value = ''; render();
+          } finally { add.disabled = false; }
+        })();
+      });
+      render(); input.focus();
+    }
+    async function updateStep(taskId: string, stepId: string, complete: boolean): Promise<void> {
+      const task = (data.tasks ?? []).find(t => t.id === taskId && t.goalId === openAreaId);
+      if (!task) return;
+      await saveSubgoal({ ...task, steps: (task.steps ?? []).map(step => step.id === stepId
+        ? { ...step, completedAt: complete ? Date.now() : undefined } : step) });
+      if (complete) animateStep(taskId, stepId);
+    }
+    async function updateEffort(taskId: string, stepId: string, effortId: string, complete: boolean): Promise<void> {
+      const task = (data.tasks ?? []).find(t => t.id === taskId && t.goalId === openAreaId);
+      if (!task) return;
+      await saveSubgoal({ ...task, steps: (task.steps ?? []).map(step => step.id === stepId
+        ? { ...step, efforts: (step.efforts ?? []).map(e => e.id === effortId
+          ? { ...e, completedAt: complete ? Date.now() : undefined } : e) } : step) });
+      if (complete) animateStep(taskId, stepId, effortId);
+    }
+    function animateStep(taskId: string, stepId: string, effortId?: string): void {
+      if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      const node = aspectLayout?.goalById.get(taskId);
+      const steps = aspectLayout?.subgoalSteps?.get(taskId) ?? [];
+      const index = steps.findIndex(s => s.id === stepId);
+      if (!node || index < 0 || !aspectRenderer) return;
+      const point = taskBranch(node.x, node.y, index, steps.length);
+      const now = performance.now(), hue = node.goal.color;
+      if (effortId) {
+        const position = (steps[index].efforts ?? []).findIndex(e => e.id === effortId);
+        if (position < 0) return;
+        const tip = effortBranch(point.x, point.y, point.dx, point.dy, position);
+        aspectRenderer.addEffect({ kind: 'travel', start: now, duration: 420,
+          x0: tip.x, y0: tip.y, x1: point.x, y1: point.y, hue });
+      }
+      aspectRenderer.addEffect({ kind: 'travel', start: now + (effortId ? 420 : 0), duration: 560,
+        x0: point.x, y0: point.y, x1: node.x, y1: node.y, hue });
+      aspectRenderer.addEffect({ kind: 'ring', start: now + (effortId ? 980 : 560), duration: 500,
+        x: node.x, y: node.y, hue });
+    }
+    function hitTestStep(x: number, y: number): { taskId: string; stepId: string; effortId?: string; complete: boolean } | null {
+      const rect = canvas.getBoundingClientRect();
+      for (const node of aspectLayout?.goals ?? []) {
+        const steps = aspectLayout?.subgoalSteps?.get(node.goal.id) ?? [];
+        for (let i = 0; i < steps.length; i++) {
+          const point = taskBranch(node.x, node.y, i, steps.length);
+          for (let j = 0; j < (steps[i].efforts ?? []).length; j++) {
+            const tip = effortBranch(point.x, point.y, point.dx, point.dy, j);
+            const px = aspectViewport.x + tip.x * aspectViewport.zoom + rect.left;
+            const py = aspectViewport.y + tip.y * aspectViewport.zoom + rect.top;
+            if (Math.hypot(x - px, y - py) < Math.max(16, 12 * aspectViewport.zoom)) {
+              const effort = steps[i].efforts![j];
+              return { taskId: node.goal.id, stepId: steps[i].id, effortId: effort.id, complete: !effort.completedAt };
+            }
+          }
+          const bx = aspectViewport.x + point.x * aspectViewport.zoom + rect.left;
+          const by = aspectViewport.y + point.y * aspectViewport.zoom + rect.top;
+          if (Math.hypot(x - bx, y - by) < Math.max(19, 14 * aspectViewport.zoom))
+            return { taskId: node.goal.id, stepId: steps[i].id, complete: !steps[i].completedAt };
+        }
+      }
+      return null;
+    }
+    function showSubgoalMenu(id: string): void {
+      hideSubgoalMenu();
+      const task = (data.tasks ?? []).find(t => t.id === id && t.goalId === openAreaId);
+      if (!task || !areaEl) return;
+      const menu = document.createElement('div');
+      menu.className = 'mirror-goal-menu';
+      menu.setAttribute('role', 'dialog');
+      menu.setAttribute('aria-label', `${task.text} options`);
+      const heading = document.createElement('strong'); heading.textContent = task.text;
+      const steps = document.createElement('button'); steps.type = 'button';
+      steps.textContent = `Tasks (${(task.steps ?? []).filter(s => s.completedAt).length}/${task.steps?.length ?? 0})`;
+      steps.addEventListener('click', () => { hideSubgoalMenu(); showTasksPanel(id); });
+      const progress = document.createElement('button'); progress.type = 'button'; progress.textContent = 'Now → Next → Target';
+      progress.addEventListener('click', () => { hideSubgoalMenu(); showProgressView(task.goalId, id); });
+      const target = document.createElement('button'); target.type = 'button'; target.textContent = 'Set target';
+      target.addEventListener('click', () => {
+        hideSubgoalMenu(); showTargetEditor(task, async (targetAt, targetLabel) => {
+          const current = (data.tasks ?? []).find(t => t.id === id);
+          if (current) await saveSubgoal({ ...current, targetAt, targetLabel });
+        });
+      });
+      const connect = document.createElement('button'); connect.type = 'button'; connect.textContent = 'Connect to…';
+      connect.addEventListener('click', () => {
+        hideSubgoalMenu(); connectingFrom = id; updateAspectSummary();
+      });
+      const connections = (aspectLayout?.subgoalLinks ?? []).filter(link => link.from === id || link.to === id);
+      const disconnectButtons = connections.map(link => {
+        const other = link.from === id ? link.to : link.from;
+        const button = document.createElement('button'); button.type = 'button';
+        button.textContent = `Unlink · ${(data.tasks ?? []).find(t => t.id === other)?.text ?? 'Subgoal'}`;
+        button.addEventListener('click', () => {
+          hideSubgoalMenu();
+          void (async () => {
+            for (const source of (data.tasks ?? []).filter(t => t.id === id || t.id === other)) {
+              if (source.connectedTo?.includes(source.id === id ? other : id))
+                await db.saveTask({ ...source, connectedTo: source.connectedTo.filter(dest => dest !== (source.id === id ? other : id)) });
+            }
+            await reloadData(); refreshArea();
+          })();
+        });
+        return button;
+      });
+      const reset = document.createElement('button'); reset.type = 'button'; reset.textContent = 'Reset position';
+      reset.addEventListener('click', () => {
+        hideSubgoalMenu();
+        void (async () => {
+          try { await db.saveTask({ ...task, mapX: undefined, mapY: undefined }); }
+          catch {
+            const hint = areaEl?.querySelector('.mirror-aspect-hint');
+            if (hint) hint.textContent = 'Could not reset position. Try again.';
+            return;
+          }
+          await reloadData(); refreshMirror(); refreshArea();
+        })();
+      });
+      const remove = document.createElement('button'); remove.type = 'button'; remove.textContent = 'Delete subgoal';
+      remove.addEventListener('click', () => {
+        hideSubgoalMenu();
+        if (!confirm(`Delete "${task.text}" and its tasks?`)) return;
+        void (async () => {
+          await db.deleteTask(id);
+          closeTasksPanel(); connectingFrom = null;
+          await reloadData(); refreshMirror(); refreshArea();
+        })();
+      });
+      const cancel = document.createElement('button'); cancel.type = 'button'; cancel.textContent = 'Cancel';
+      cancel.addEventListener('click', hideSubgoalMenu);
+      menu.append(heading, steps, progress, target, connect, ...disconnectButtons, reset, remove, cancel);
+      areaEl.appendChild(menu);
+      subgoalMenu = menu;
+    }
     detachAspectInteraction = attachInteraction({
       canvas, getViewport: () => aspectViewport,
       setViewport: next => { aspectViewport = next; aspectRenderer?.update({ viewport: next }); },
       onTap: (x, y) => {
-        const rect = canvas.getBoundingClientRect();
-        let nearest: NonNullable<Layout['tasks']>[number] | null = null;
-        let distance = Infinity;
-        for (const entry of aspectLayout?.tasks ?? []) {
-          const d = Math.hypot(x - rect.left - (aspectViewport.x + entry.x * aspectViewport.zoom),
-            y - rect.top - (aspectViewport.y + entry.y * aspectViewport.zoom));
-          if (d < Math.max(18, aspectViewport.zoom * 9) && d < distance) { distance = d; nearest = entry; }
+        hideSubgoalMenu();
+        if (connectingFrom) {
+          const source = (data.tasks ?? []).find(t => t.id === connectingFrom && t.goalId === openAreaId);
+          const target = hitTestSubgoal(x, y);
+          if (!target || !source) return;
+          connectingFrom = null;
+          if (target.goal.id !== source.id && !(aspectLayout?.subgoalLinks ?? []).some(link =>
+            (link.from === source.id && link.to === target.goal.id) || (link.to === source.id && link.from === target.goal.id))) {
+            void saveSubgoal({ ...source, connectedTo: [...(source.connectedTo ?? []), target.goal.id] });
+          }
+          updateAspectSummary();
+          return;
         }
-        if (nearest && !nearest.task.completedAt) void completeTask(nearest.task.id);
+        const step = hitTestStep(x, y);
+        if (step) {
+          if (step.effortId) void updateEffort(step.taskId, step.stepId, step.effortId, step.complete);
+          else void updateStep(step.taskId, step.stepId, step.complete);
+          return;
+        }
+        const nearest = hitTestSubgoal(x, y);
+        if (nearest && !nearest.goal.completedAt) void completeTask(nearest.goal.id);
       },
       onHover: () => {}, onLeave: () => {},
-      onGestureStart: () => cancelAnimationFrame(cameraRaf),
+      onGestureStart: () => { cancelAnimationFrame(cameraRaf); hideSubgoalMenu(); },
       onResetView: () => { aspectViewport = aspectFit(); aspectRenderer?.update({ viewport: aspectViewport }); },
       onInteractionChange: active => aspectRenderer?.setInteracting(active),
+      onLongPress: (x, y) => {
+        const node = hitTestSubgoal(x, y);
+        if (!node) return;
+        const rect = canvas.getBoundingClientRect();
+        draggingSubgoal = {
+          id: node.goal.id, startX: x, startY: y,
+          offsetX: node.x - (x - rect.left - aspectViewport.x) / aspectViewport.zoom,
+          offsetY: node.y - (y - rect.top - aspectViewport.y) / aspectViewport.zoom,
+          moved: false,
+        };
+      },
+      onLongPressMove: (x, y) => {
+        const drag = draggingSubgoal;
+        if (!drag || !openAreaId) return;
+        if (!drag.moved && Math.hypot(x - drag.startX, y - drag.startY) < 8) return;
+        drag.moved = true;
+        const rect = canvas.getBoundingClientRect();
+        const mapX = Math.max(-4000, Math.min(4000, (x - rect.left - aspectViewport.x) / aspectViewport.zoom + drag.offsetX));
+        const mapY = Math.max(-4000, Math.min(4000, (y - rect.top - aspectViewport.y) / aspectViewport.zoom + drag.offsetY));
+        data = { ...data, tasks: (data.tasks ?? []).map(t => t.id === drag.id && t.goalId === openAreaId
+          ? { ...t, mapX, mapY } : t) };
+        aspectLayout = buildAspectLayout(openAreaId);
+        if (aspectLayout) aspectRenderer?.update({ layout: aspectLayout });
+      },
+      onLongPressEnd: () => {
+        const drag = draggingSubgoal;
+        draggingSubgoal = null;
+        if (!drag) return;
+        if (!drag.moved) { showSubgoalMenu(drag.id); return; }
+        const task = (data.tasks ?? []).find(t => t.id === drag.id);
+        if (!task) return;
+        void (async () => {
+          try { await db.saveTask(task); }
+          catch {
+            const hint = areaEl?.querySelector('.mirror-aspect-hint');
+            if (hint) hint.textContent = 'Could not save position. Try again.';
+          }
+          await reloadData();
+          refreshMirror();
+          refreshArea();
+        })();
+      },
     });
-    renderAreaTasks();
+    updateAspectSummary();
   }
 
   function refreshArea(): void {
     if (!openAreaId || !aspectRenderer) return;
     aspectLayout = buildAspectLayout(openAreaId);
     if (aspectLayout) aspectRenderer.update({ layout: aspectLayout });
-    renderAreaTasks();
+    updateAspectSummary();
   }
 
-  function renderAreaTasks(): void {
+  function updateAspectSummary(): void {
     if (!areaEl || !openAreaId) return;
     const tasks = (data.tasks ?? []).filter(t => t.goalId === openAreaId)
-      .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
-    const list = areaEl.querySelector('.mirror-task-list')!;
-    list.replaceChildren();
-    const legacy = data.goals.find(g => g.id === openAreaId)?.completedAt ? 1 : 0;
-    const count = document.createElement('p'); count.className = 'mirror-area-count';
-    count.textContent = `${tasks.filter(t => t.completedAt).length + legacy} / ${tasks.length + legacy} completed`;
-    list.appendChild(count);
-    if (!tasks.length) {
-      const empty = document.createElement('p'); empty.className = 'mirror-area-empty';
-      empty.textContent = 'Add smaller goals or tasks to light up this pattern.';
-      list.appendChild(empty);
+    areaEl.querySelector('.mirror-aspect-count')!.textContent = `${tasks.filter(t => t.completedAt).length} / ${tasks.length} subgoals`;
+    const info = progressText(openAreaId);
+    const strip = areaEl.querySelector('.mirror-time-strip')!;
+    strip.replaceChildren();
+    for (const [label, value] of [['Now', info.now], ['Next', info.next], ['Target', info.target]]) {
+      const cell = document.createElement('span');
+      const heading = document.createElement('small'); heading.textContent = label;
+      const detail = document.createElement('span'); detail.textContent = value;
+      cell.append(heading, detail); strip.appendChild(cell);
     }
-    for (const task of tasks) {
-      const btn = document.createElement('button'); btn.type = 'button';
-      btn.className = 'mirror-task-item';
-      btn.textContent = `${task.completedAt ? '✦' : '◇'}  ${task.text}`;
-      btn.disabled = !!task.completedAt;
-      btn.addEventListener('click', () => void completeTask(task.id));
-      list.appendChild(btn);
-    }
+    areaEl.querySelector('.mirror-aspect-hint')!.textContent = connectingFrom
+      ? 'Tap another subgoal to connect · Tap back to cancel'
+      : tasks.length
+      ? 'Tap to complete · Hold for tasks, links & drag' : 'Tap + to add your first subgoal';
   }
 
   async function submitAction(
@@ -506,11 +931,59 @@ export function startLauncher(root: HTMLElement): void {
     updateMirrorSummary();
 
     const canvas = mirrorEl.querySelector<HTMLCanvasElement>('.launcher-mirror-canvas')!;
-    mirrorEl.addEventListener('pointerup', e => {
-      if (!(e.target as HTMLElement).closest('.mirror-editor')) handleDoubleTapSleep(e);
-    });
     const actionDetail = mirrorEl.querySelector<HTMLElement>('.launcher-action-detail')!;
     let actionDetailTimer = 0;
+
+    function hideGoalMenu(): void {
+      goalMenu?.remove();
+      goalMenu = null;
+    }
+
+    function showGoalMenu(id: string): void {
+      hideGoalMenu();
+      const goal = data.goals.find(g => g.id === id);
+      if (!goal) return;
+      const menu = document.createElement('div');
+      menu.className = 'mirror-goal-menu';
+      menu.setAttribute('role', 'dialog');
+      menu.setAttribute('aria-label', `${goal.name} options`);
+      const heading = document.createElement('strong'); heading.textContent = goal.name;
+      const progress = document.createElement('button'); progress.type = 'button'; progress.textContent = 'Now → Next → Target';
+      progress.addEventListener('click', () => { hideGoalMenu(); showProgressView(id); });
+      const target = document.createElement('button'); target.type = 'button'; target.textContent = 'Set target';
+      target.addEventListener('click', () => {
+        hideGoalMenu(); showTargetEditor(goal, async (targetAt, targetLabel) => {
+          const current = data.goals.find(g => g.id === id);
+          if (!current) return;
+          await db.saveGoal({ ...current, targetAt, targetLabel });
+          await reloadData(); refreshMirror(); refreshArea();
+        });
+      });
+      const reset = document.createElement('button'); reset.type = 'button'; reset.textContent = 'Reset position';
+      reset.addEventListener('click', () => {
+        hideGoalMenu();
+        void (async () => {
+          await db.saveGoal({ ...goal, mapX: undefined, mapY: undefined });
+          await reloadData();
+          refreshMirror();
+        })();
+      });
+      const remove = document.createElement('button'); remove.type = 'button'; remove.textContent = 'Delete area';
+      remove.addEventListener('click', () => {
+        hideGoalMenu();
+        if (!confirm(`Remove area "${goal.name}" and all its tasks and actions?`)) return;
+        void (async () => {
+          await db.deleteGoal(goal.id);
+          await reloadData();
+          refreshMirror();
+        })();
+      });
+      const cancel = document.createElement('button'); cancel.type = 'button'; cancel.textContent = 'Cancel';
+      cancel.addEventListener('click', hideGoalMenu);
+      menu.append(heading, progress, target, reset, remove, cancel);
+      mirrorEl?.appendChild(menu);
+      goalMenu = menu;
+    }
 
     function hideActionDetail(): void {
       actionDetail.hidden = true;
@@ -616,6 +1089,7 @@ export function startLauncher(root: HTMLElement): void {
       },
       onHover: () => {},
       onTap: (clientX, clientY) => {
+        hideGoalMenu();
         const goal = hitTestGoal(clientX, clientY);
         if (goal) {
           showArea(goal.goal.id);
@@ -626,7 +1100,7 @@ export function startLauncher(root: HTMLElement): void {
         else hideActionDetail();
       },
       onLeave: () => {},
-      onGestureStart: () => { hideActionDetail(); cancelAnimationFrame(cameraRaf); },
+      onGestureStart: () => { hideActionDetail(); hideGoalMenu(); cancelAnimationFrame(cameraRaf); },
       onResetView: () => {
         if (!renderer) return;
         const size = renderer.getSize();
@@ -637,13 +1111,45 @@ export function startLauncher(root: HTMLElement): void {
       onLongPress: (clientX, clientY) => {
         const goal = hitTestGoal(clientX, clientY);
         if (!goal) return;
-        const name = goal.goal.name;
-        if (!confirm(`Remove area "${name}" and all its tasks and actions?`)) return;
+        const rect = canvas.getBoundingClientRect();
+        draggingGoal = {
+          id: goal.goal.id, startX: clientX, startY: clientY,
+          offsetX: goal.x - (clientX - rect.left - viewport.x) / viewport.zoom,
+          offsetY: goal.y - (clientY - rect.top - viewport.y) / viewport.zoom,
+          moved: false,
+        };
+        const hint = mirrorEl?.querySelector('.mirror-hint');
+        if (hint) hint.textContent = 'Drag to arrange · Release to save';
+      },
+      onLongPressMove: (clientX, clientY) => {
+        const drag = draggingGoal;
+        if (!drag) return;
+        if (!drag.moved && Math.hypot(clientX - drag.startX, clientY - drag.startY) < 8) return;
+        drag.moved = true;
+        const rect = canvas.getBoundingClientRect();
+        const x = Math.max(-4000, Math.min(4000, (clientX - rect.left - viewport.x) / viewport.zoom + drag.offsetX));
+        const y = Math.max(-4000, Math.min(4000, (clientY - rect.top - viewport.y) / viewport.zoom + drag.offsetY));
+        data = { ...data, goals: data.goals.map(g => g.id === drag.id ? { ...g, mapX: x, mapY: y } : g) };
+        layout = buildLayout(data);
+        renderer?.update({ layout });
+      },
+      onLongPressEnd: () => {
+        const drag = draggingGoal;
+        draggingGoal = null;
+        updateMirrorSummary();
+        if (!drag) return;
+        if (!drag.moved) { showGoalMenu(drag.id); return; }
+        const goal = data.goals.find(g => g.id === drag.id);
+        if (!goal) return;
         void (async () => {
-          await db.deleteGoal(goal.goal.id);
+          try {
+            await db.saveGoal(goal);
+          } catch {
+            const hint = mirrorEl?.querySelector('.mirror-hint');
+            if (hint) hint.textContent = 'Could not save position. Try again.';
+          }
           await reloadData();
           refreshMirror();
-          closeArea();
         })();
       },
     });
@@ -651,6 +1157,9 @@ export function startLauncher(root: HTMLElement): void {
 
   function unmountMirror(): void {
     stopStatusBar();
+    draggingGoal = null;
+    goalMenu?.remove();
+    goalMenu = null;
     unmountHome();
     closeArea();
     cancelAnimationFrame(cameraRaf);
@@ -708,7 +1217,12 @@ export function startLauncher(root: HTMLElement): void {
     const tasks = data.tasks ?? [];
     if (count) count.textContent = `${tasks.filter(t => t.completedAt).length + legacy} / ${tasks.length + legacy} tasks · ${data.goals.length} areas`;
     const hint = mirrorEl?.querySelector('.mirror-hint');
-    if (hint) hint.textContent = data.goals.length ? 'Tap a life aspect to see its goals' : 'Tap + to add your first area';
+    if (hint) {
+      const next = (data.tasks ?? []).flatMap(t => (t.steps ?? []).map(s => ({ area: t.text, step: s })))
+        .find(item => !item.step.completedAt);
+      hint.textContent = next ? `A gentle next step · ${next.step.text}` : data.goals.length
+        ? 'Tap an area to explore · Hold to set a target' : 'Tap + to add your first area';
+    }
   }
 
   function focusGoal(id: string, animate = false): void {
@@ -743,17 +1257,19 @@ export function startLauncher(root: HTMLElement): void {
       refreshMirror();
       if (openAreaId === task.goalId) refreshArea();
       const area = layout.goalById.get(task.goalId);
-      const node = aspectLayout?.tasks?.find(t => t.task.id === id);
+      const node = aspectLayout?.goalById.get(id);
       if (area && node && aspectRenderer && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
         aspectRenderer.addEffect({ kind: 'ring', start: performance.now(), duration: 700, x: node.x, y: node.y, hue: area.goal.color });
-        const next = aspectLayout?.tasks?.find(t => !t.task.completedAt);
+        const next = aspectLayout?.goals.find(g => !g.goal.completedAt);
         if (next) {
           const start = performance.now();
           aspectRenderer.addEffect({ kind: 'travel', start, duration: 850, x0: node.x, y0: node.y, x1: next.x, y1: next.y, hue: area.goal.color });
           aspectRenderer.addEffect({ kind: 'ring', start: start + 850, duration: 500, x: next.x, y: next.y, hue: area.goal.color });
           cancelAnimationFrame(cameraRaf);
           const from = { ...aspectViewport };
-          const to = { ...from, x: from.x - next.x * from.zoom * 0.25, y: from.y - next.y * from.zoom * 0.25 };
+          const size = aspectRenderer.getSize();
+          const to = { ...from, x: size.width / 2 - next.x * from.zoom,
+            y: size.height * 0.45 - next.y * from.zoom };
           const frame = (now: number) => {
             const t = Math.min(1, (now - start) / 850);
             const ease = t * t * (3 - 2 * t);
@@ -774,6 +1290,13 @@ export function startLauncher(root: HTMLElement): void {
 
   window.addEventListener('hashchange', onHashChange);
 
-  if (location.hash !== '#/mirror') history.replaceState(null, '', '#/mirror');
-  void showScreen('mirror');
+  const initialArea = location.hash.match(/^#\/mirror\/area\/(.+)$/);
+  if (!initialArea && location.hash !== '#/mirror') history.replaceState(null, '', '#/mirror');
+  void showScreen('mirror').then(() => {
+    if (initialArea) {
+      const id = decodeURIComponent(initialArea[1]);
+      if (data.goals.some(g => g.id === id)) showArea(id, false);
+      else history.replaceState(null, '', '#/mirror');
+    }
+  });
 }

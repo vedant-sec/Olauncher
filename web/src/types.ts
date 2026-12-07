@@ -4,8 +4,20 @@ export interface Goal {
   color: number; // HSL Hue (0 - 360)
   createdAt: number; // Timestamp (ms)
   slotIndex: number; // Deterministic position slot on the ring
+  mapX?: number; // User-arranged position on the main mirror
+  mapY?: number;
   completedAt?: number;
   pattern?: number; // Magic-circle design (older goals use their slot index)
+  targetAt?: number;
+  targetLabel?: string;
+}
+
+export interface MirrorStep {
+  id: string;
+  text: string;
+  createdAt?: number;
+  completedAt?: number;
+  efforts?: MirrorStep[];
 }
 
 export interface Action {
@@ -25,6 +37,12 @@ export interface Task {
   text: string;
   createdAt: number;
   completedAt?: number;
+  mapX?: number; // User-arranged position in the subgoal mirror
+  mapY?: number;
+  steps?: MirrorStep[];
+  targetAt?: number;
+  targetLabel?: string;
+  connectedTo?: string[]; // Explicit links to other subgoals in the same area
 }
 
 export interface AppData {
@@ -70,6 +88,8 @@ export interface Layout {
   actions: LayoutAction[];
   tasks?: Array<{ task: Task; x: number; y: number }>;
   goalById: Map<string, LayoutGoal>;
+  subgoalLinks?: Array<{ from: string; to: string }>;
+  subgoalSteps?: Map<string, NonNullable<Task['steps']>>;
   bounds: Bounds;
 }
 

@@ -159,6 +159,33 @@ class Database {
     });
   }
 
+  async deleteTask(id: string): Promise<void> {
+    const db = await this.dbPromise;
+    if (!db) {
+      const data = this.loadLocalStorage();
+      data.tasks = (data.tasks ?? []).filter(t => t.id !== id).map(t => ({
+        ...t, connectedTo: t.connectedTo?.filter(other => other !== id),
+      }));
+      this.saveLocalStorage(data);
+      return;
+    }
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_TASKS, 'readwrite');
+      const store = tx.objectStore(STORE_TASKS);
+      store.delete(id);
+      const req = store.openCursor();
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) return;
+        const task = cursor.value as Task;
+        if (task.connectedTo?.includes(id)) cursor.update({ ...task, connectedTo: task.connectedTo.filter(other => other !== id) });
+        cursor.continue();
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
   async deleteAction(id: string): Promise<void> {
     const db = await this.dbPromise;
     if (!db) {

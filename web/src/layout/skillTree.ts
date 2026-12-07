@@ -8,6 +8,14 @@ export function buildSkillTree(data: AppData): Layout {
     const item = taskCounts.get(task.goalId) ?? { total: 0, completed: 0 };
     item.total++;
     if (task.completedAt) item.completed++;
+    for (const step of task.steps ?? []) {
+      item.total++;
+      if (step.completedAt) item.completed++;
+      for (const effort of step.efforts ?? []) {
+        item.total++;
+        if (effort.completedAt) item.completed++;
+      }
+    }
     taskCounts.set(task.goalId, item);
   }
   for (const action of data.actions) {
@@ -20,7 +28,9 @@ export function buildSkillTree(data: AppData): Layout {
     const row = Math.floor(goal.slotIndex / 2);
     const col = goal.slotIndex % 2;
     return {
-      goal, x: (col ? 1 : -1) * 108, y: row * 238 + (col ? 82 : 0),
+      goal,
+      x: Number.isFinite(goal.mapX) ? goal.mapX! : (col ? 1 : -1) * 108,
+      y: Number.isFinite(goal.mapY) ? goal.mapY! : row * 238 + (col ? 82 : 0),
       angle: 0, radius: 67, outerRadius: 85, totalMinutes: counts.get(goal.id)?.minutes ?? 0,
       actionCount: counts.get(goal.id)?.count ?? 0,
       taskCount: taskCounts.get(goal.id)?.total ?? 0,
@@ -43,6 +53,11 @@ export function buildSkillTree(data: AppData): Layout {
   }
   return {
     goals, actions: [], tasks, goalById,
-    bounds: { minX: -210, maxX: 210, minY: -90, maxY: Math.max(420, ...goals.map(g => g.y + 130)) },
+    bounds: {
+      minX: Math.min(-210, ...goals.map(g => g.x - 100)),
+      maxX: Math.max(210, ...goals.map(g => g.x + 100)),
+      minY: Math.min(-90, ...goals.map(g => g.y - 100)),
+      maxY: Math.max(420, ...goals.map(g => g.y + 130)),
+    },
   };
 }

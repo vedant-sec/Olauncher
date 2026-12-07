@@ -1,4 +1,16 @@
-import { AppData, Goal, Action, Task } from '../types';
+import { AppData, Goal, Action, MirrorStep, Task } from '../types';
+
+function validSteps(value: unknown, depth = 0): MirrorStep[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.filter((step): step is MirrorStep =>
+    !!step && typeof step === 'object' && typeof step.id === 'string' && typeof step.text === 'string')
+    .map(step => ({
+      id: step.id, text: step.text.slice(0, 100),
+      createdAt: typeof step.createdAt === 'number' && Number.isFinite(step.createdAt) ? step.createdAt : undefined,
+      completedAt: typeof step.completedAt === 'number' && Number.isFinite(step.completedAt) ? step.completedAt : undefined,
+      efforts: depth === 0 ? validSteps(step.efforts, 1) : undefined,
+    }));
+}
 
 function toBase64(utf8: string): string {
   const bytes = new TextEncoder().encode(utf8);
@@ -58,8 +70,12 @@ export function validateAppData(json: any): { valid: boolean; data?: AppData; er
       color: g.color,
       createdAt: typeof g.createdAt === 'number' ? g.createdAt : Date.now(),
       slotIndex: typeof g.slotIndex === 'number' ? g.slotIndex : goals.length,
+      mapX: typeof g.mapX === 'number' && Number.isFinite(g.mapX) ? g.mapX : undefined,
+      mapY: typeof g.mapY === 'number' && Number.isFinite(g.mapY) ? g.mapY : undefined,
       pattern: typeof g.pattern === 'number' ? g.pattern : undefined,
       completedAt: typeof g.completedAt === 'number' ? g.completedAt : undefined,
+      targetAt: typeof g.targetAt === 'number' && Number.isFinite(g.targetAt) ? g.targetAt : undefined,
+      targetLabel: typeof g.targetLabel === 'string' ? g.targetLabel.slice(0, 40) : undefined,
     });
   }
 
@@ -94,7 +110,13 @@ export function validateAppData(json: any): { valid: boolean; data?: AppData; er
     if (typeof task.id !== 'string' || typeof task.goalId !== 'string' || typeof task.text !== 'string' ||
         typeof task.createdAt !== 'number') return { valid: false, error: 'Invalid task object in file' };
     tasks.push({ id: task.id, goalId: task.goalId, text: task.text, createdAt: task.createdAt,
-      completedAt: typeof task.completedAt === 'number' ? task.completedAt : undefined });
+      completedAt: typeof task.completedAt === 'number' ? task.completedAt : undefined,
+      mapX: typeof task.mapX === 'number' && Number.isFinite(task.mapX) ? task.mapX : undefined,
+      mapY: typeof task.mapY === 'number' && Number.isFinite(task.mapY) ? task.mapY : undefined,
+      steps: validSteps(task.steps),
+      targetAt: typeof task.targetAt === 'number' && Number.isFinite(task.targetAt) ? task.targetAt : undefined,
+      targetLabel: typeof task.targetLabel === 'string' ? task.targetLabel.slice(0, 40) : undefined,
+      connectedTo: Array.isArray(task.connectedTo) ? task.connectedTo.filter((id: unknown): id is string => typeof id === 'string') : undefined });
   }
   return { valid: true, data: { goals, actions, tasks } };
 }

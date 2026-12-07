@@ -18,6 +18,7 @@ export interface RendererOptions {
   skillTree?: boolean;
   showTasks?: boolean;
   showLabels?: boolean;
+  showCounts?: boolean;
 }
 
 const FONT_STACK = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
@@ -563,7 +564,7 @@ export function createRenderer(canvas: HTMLCanvasElement, options: RendererOptio
         sctx.translate(width * 0.25, height * 0.25);
         sctx.translate(vp.x, vp.y);
         sctx.scale(vp.zoom, vp.zoom);
-        drawSkillTree(sctx, layout, options.showTasks ?? true, options.showLabels ?? true);
+        drawSkillTree(sctx, layout, options.showTasks ?? true, options.showLabels ?? true, options.showCounts ?? true);
         cacheViewport = { ...vp };
         staticCacheDirty = false;
       }
