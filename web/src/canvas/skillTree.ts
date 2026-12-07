@@ -1,5 +1,6 @@
 import { Layout } from '../types';
 import { effortBranch, taskBranch } from './taskBranches';
+import { taskDays } from '../core/taskDays';
 
 const TAU = Math.PI * 2;
 function shape(ctx: CanvasRenderingContext2D, r: number, sides: number, offset = -Math.PI / 2): void {
@@ -24,7 +25,7 @@ function star(ctx: CanvasRenderingContext2D, r: number, n: number, step: number)
   }
 }
 
-export function drawSkillTree(ctx: CanvasRenderingContext2D, layout: Layout, showTasks = true, showLabels = true, showCounts = true): void {
+export function drawSkillTree(ctx: CanvasRenderingContext2D, layout: Layout, showTasks = true): void {
   const tasksByGoal = new Map<string, NonNullable<Layout['tasks']>>();
   for (const entry of layout.tasks ?? []) {
     const list = tasksByGoal.get(entry.task.goalId) ?? [];
@@ -118,14 +119,6 @@ export function drawSkillTree(ctx: CanvasRenderingContext2D, layout: Layout, sho
     if (progress) {
       ctx.beginPath(); ctx.arc(0, 0, 72, -Math.PI / 2, -Math.PI / 2 + TAU * progress); ctx.stroke();
     }
-    if (goal.targetAt && goal.targetAt > goal.createdAt) {
-      const elapsed = Math.max(0, Math.min(1, (Date.now() - goal.createdAt) / (goal.targetAt - goal.createdAt)));
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = '#463c54';
-      ctx.beginPath(); ctx.arc(0, 0, 80, -Math.PI / 2, -Math.PI / 2 + TAU); ctx.stroke();
-      ctx.strokeStyle = `hsla(${hue}, 95%, 76%, ${0.26 + progress * 0.74})`;
-      ctx.beginPath(); ctx.arc(0, 0, 80, -Math.PI / 2, -Math.PI / 2 + TAU * elapsed); ctx.stroke();
-    }
     ctx.fillStyle = legacy ? `hsl(${hue}, 96%, 78%)` : '#746081';
     ctx.beginPath(); ctx.arc(0, 0, 5, 0, TAU); ctx.fill();
     for (const entry of showTasks ? areaTasks : []) {
@@ -145,36 +138,19 @@ export function drawSkillTree(ctx: CanvasRenderingContext2D, layout: Layout, sho
       ctx.fillStyle = `hsl(${hue}, 90%, 75%)`; ctx.fill();
     }
     ctx.restore();
-    if (!showLabels) continue;
-    ctx.textAlign = 'center'; ctx.font = '13px system-ui';
-    ctx.fillStyle = progress ? '#f5eaff' : '#b5a9c2';
-    const words = goal.name.split(/\s+/);
-    const lines: string[] = []; let line = '';
-    for (const word of words) {
-      if (line && ctx.measureText(line + ' ' + word).width > 148) { lines.push(line); line = ''; }
-      line += (line ? ' ' : '') + word;
-    }
-    lines.push(line);
-    lines.slice(0, 2).forEach((text, i) => ctx.fillText(text, x, y + 86 + i * 17, 150));
-    if (showCounts) {
-      ctx.font = '11px system-ui';
-      ctx.fillStyle = '#ae98c0';
-      ctx.fillText(`${completed} / ${total} tasks`, x, y + 120, 150);
-    }
     if (steps.length) {
       ctx.save();
       steps.forEach((step, i) => {
         const point = taskBranch(x, y, i, steps.length);
-        ctx.strokeStyle = step.completedAt ? `hsla(${hue}, 90%, 72%, 0.8)` : '#594769';
+        const overdue = step.estimatedDays && taskDays(step, goal.createdAt).overdue;
+        ctx.strokeStyle = overdue ? '#bb465d' : step.completedAt ? `hsla(${hue}, 90%, 72%, 0.8)` : '#594769';
         ctx.lineWidth = 1.7;
         ctx.beginPath(); ctx.moveTo(x + point.dx * 72, y + point.dy * 72); ctx.lineTo(point.x, point.y); ctx.stroke();
         ctx.beginPath(); ctx.arc(point.x, point.y, 11, 0, TAU);
-        ctx.fillStyle = step.completedAt ? `hsl(${hue}, 95%, 70%)` : '#241a32'; ctx.fill();
-        ctx.strokeStyle = `hsl(${hue}, 65%, 72%)`; ctx.stroke();
-        const label = step.text.length > 15 ? `${step.text.slice(0, 14)}…` : step.text;
-        ctx.textAlign = point.dx > 0.3 ? 'left' : point.dx < -0.3 ? 'right' : 'center';
-        ctx.font = '11px system-ui'; ctx.fillStyle = step.completedAt ? '#f3e2ff' : '#c2adce';
-        ctx.fillText(label, point.x + point.dx * 17, point.y + point.dy * 18 + 4, 118);
+        ctx.fillStyle = overdue ? '#aa334d' : step.completedAt ? `hsl(${hue}, 95%, 70%)` : '#241a32';
+        if (overdue) { ctx.shadowColor = '#ec496a'; ctx.shadowBlur = 14; }
+        ctx.fill(); ctx.shadowBlur = 0;
+        ctx.strokeStyle = overdue ? '#f07485' : `hsl(${hue}, 65%, 72%)`; ctx.stroke();
         (step.efforts ?? []).forEach((effort, j) => {
           const tip = effortBranch(point.x, point.y, point.dx, point.dy, j);
           ctx.strokeStyle = effort.completedAt ? `hsla(${hue}, 90%, 78%, 0.75)` : '#584465';
@@ -187,6 +163,48 @@ export function drawSkillTree(ctx: CanvasRenderingContext2D, layout: Layout, sho
       });
       ctx.restore();
     }
+  }
+  ctx.restore();
+}
+
+// Text is drawn onto the screen canvas at the current zoom, never scaled from cached pixels.
+export function drawSkillTreeLabels(ctx: CanvasRenderingContext2D, layout: Layout, zoom: number, showCounts = true): void {
+  ctx.save();
+  const nameSize = Math.max(11, 13 * zoom) / zoom;
+  const detailSize = Math.max(9, 11 * zoom) / zoom;
+  for (const { goal, x, y, taskCount = 0, completedTaskCount = 0 } of layout.goals) {
+    const legacy = goal.completedAt ? 1 : 0;
+    const steps = layout.subgoalSteps?.get(goal.id) ?? [];
+    const progress = layout.subgoalSteps ? steps.some(step => step.completedAt) || !!goal.completedAt
+      : completedTaskCount + legacy > 0;
+    ctx.textAlign = 'center'; ctx.font = `${nameSize}px system-ui`;
+    ctx.fillStyle = progress ? '#f5eaff' : '#b5a9c2';
+    const maxWidth = Math.max(148, 92 / zoom);
+    const words = goal.name.split(/\s+/);
+    const lines: string[] = []; let line = '';
+    for (const word of words) {
+      if (line && ctx.measureText(`${line} ${word}`).width > maxWidth) { lines.push(line); line = ''; }
+      line += (line ? ' ' : '') + word;
+    }
+    lines.push(line);
+    lines.slice(0, 2).forEach((text, i) => ctx.fillText(text, x, y + 86 + i * Math.max(17, 14 / zoom), maxWidth));
+    if (showCounts && zoom >= 0.45) {
+      ctx.font = `${detailSize}px system-ui`;
+      ctx.fillStyle = '#ae98c0';
+      ctx.fillText(`${completedTaskCount + legacy} / ${taskCount + legacy} tasks`, x,
+        y + 86 + 2 * Math.max(17, 14 / zoom) + 8 / zoom, maxWidth);
+    }
+    // At overview scale, tightly packed task branches remain visible without unreadable text collisions.
+    if (zoom < 0.45) continue;
+    ctx.font = `${detailSize}px system-ui`;
+    steps.forEach((step, i) => {
+      const point = taskBranch(x, y, i, steps.length);
+      const overdue = step.estimatedDays && taskDays(step, goal.createdAt).overdue;
+      ctx.textAlign = point.dx > 0.3 ? 'left' : point.dx < -0.3 ? 'right' : 'center';
+      ctx.fillStyle = overdue ? '#f3a6b2' : step.completedAt ? '#f3e2ff' : '#c2adce';
+      const label = step.text.length > 15 ? `${step.text.slice(0, 14)}…` : step.text;
+      ctx.fillText(label, point.x + point.dx * 17, point.y + point.dy * 18 + 4, Math.max(118, 110 / zoom));
+    });
   }
   ctx.restore();
 }

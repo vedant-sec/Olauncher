@@ -18,6 +18,8 @@ export interface MirrorStep {
   createdAt?: number;
   completedAt?: number;
   efforts?: MirrorStep[];
+  estimatedDays?: number;
+  daysStartedAt?: number;
 }
 
 export interface Action {

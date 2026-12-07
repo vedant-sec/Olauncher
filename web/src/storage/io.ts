@@ -9,6 +9,9 @@ function validSteps(value: unknown, depth = 0): MirrorStep[] | undefined {
       createdAt: typeof step.createdAt === 'number' && Number.isFinite(step.createdAt) ? step.createdAt : undefined,
       completedAt: typeof step.completedAt === 'number' && Number.isFinite(step.completedAt) ? step.completedAt : undefined,
       efforts: depth === 0 ? validSteps(step.efforts, 1) : undefined,
+      estimatedDays: Number.isInteger(step.estimatedDays) && step.estimatedDays! >= 1 && step.estimatedDays! <= 3650
+        ? step.estimatedDays : undefined,
+      daysStartedAt: typeof step.daysStartedAt === 'number' && Number.isFinite(step.daysStartedAt) ? step.daysStartedAt : undefined,
     }));
 }
 

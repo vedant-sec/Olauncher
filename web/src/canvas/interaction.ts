@@ -232,6 +232,16 @@ export function attachInteraction(options: InteractionOptions): () => void {
     options.onResetView();
   }
 
+  function onVisibilityChange(): void {
+    if (!document.hidden) return;
+    cancelLongPress();
+    window.clearTimeout(wheelEndTimer);
+    if (moveRaf) cancelAnimationFrame(moveRaf);
+    moveRaf = 0; pendingMove = null;
+    pointers.clear(); dragStart = null; pinch = null; longPressed = false;
+    setGestureActive(false);
+  }
+
   canvas.addEventListener('pointerdown', onPointerDown);
   canvas.addEventListener('pointermove', onPointerMove);
   canvas.addEventListener('pointerup', onPointerUp);
@@ -239,6 +249,7 @@ export function attachInteraction(options: InteractionOptions): () => void {
   canvas.addEventListener('pointerleave', onPointerLeave);
   canvas.addEventListener('wheel', onWheel, { passive: false });
   canvas.addEventListener('dblclick', onDoubleClick);
+  document.addEventListener('visibilitychange', onVisibilityChange);
 
   return () => {
     if (moveRaf) cancelAnimationFrame(moveRaf);
@@ -252,5 +263,6 @@ export function attachInteraction(options: InteractionOptions): () => void {
     canvas.removeEventListener('pointerleave', onPointerLeave);
     canvas.removeEventListener('wheel', onWheel);
     canvas.removeEventListener('dblclick', onDoubleClick);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
   };
 }

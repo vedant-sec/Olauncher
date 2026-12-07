@@ -772,19 +772,31 @@ class HomeFragment : BaseFragment(), View.OnClickListener, View.OnLongClickListe
         val overlay = View(requireContext()).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
-                (resources.displayMetrics.heightPixels * 0.035f).toInt()
+                56.dpToPx()
             ).apply { gravity = Gravity.BOTTOM }
             setBackgroundColor(Color.TRANSPARENT)
         }
-        overlay.setOnTouchListener(getSwipeGestureListener(requireContext()))
+        overlay.setOnTouchListener(object : OnSwipeTouchListener(requireContext()) {
+            override fun onSwipeUp() {
+                showAppList(Constants.FLAG_LAUNCH_APP)
+            }
+        })
         binding.mainLayout.addView(overlay)
         mirrorOverlay = overlay
-        // Hide the swipe-up strip while the soft keyboard is visible so it never covers the input
+        // Keep the gesture strip above the system navigation bar, not behind its touch region.
         ViewCompat.setOnApplyWindowInsetsListener(binding.mainLayout) { _, insets ->
             val imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime())
-            mirrorOverlay?.visibility = if (imeVisible) View.GONE else View.VISIBLE
+            overlay.visibility = if (imeVisible) View.GONE else View.VISIBLE
+            val navBottom = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
+            val margin = maxOf(navBottom, 36.dpToPx())
+            val params = overlay.layoutParams as FrameLayout.LayoutParams
+            if (params.bottomMargin != margin) {
+                params.bottomMargin = margin
+                overlay.layoutParams = params
+            }
             insets
         }
+        ViewCompat.requestApplyInsets(binding.mainLayout)
     }
 
     override fun onDestroyView() {

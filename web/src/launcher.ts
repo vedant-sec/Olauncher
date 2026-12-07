@@ -3,6 +3,8 @@ import { buildSkillTree as buildLayout } from './layout/skillTree';
 import { createRenderer, Renderer } from './canvas/renderer';
 import { attachInteraction } from './canvas/interaction';
 import { effortBranch, taskBranch } from './canvas/taskBranches';
+import { taskDays } from './core/taskDays';
+import { makePreview, PREVIEW_PREFIX } from './core/preview';
 import { db } from './storage/db';
 import { uid } from './core/meta';
 import { DAY, presetThenDate } from './core/time';
@@ -51,9 +53,22 @@ export function startLauncher(root: HTMLElement): void {
   let subgoalMenu: HTMLElement | null = null;
   let subgoalTasksPanel: HTMLElement | null = null;
   let connectingFrom: string | null = null;
-  let overlay: HTMLElement | null = null;
+  let heldStep: { taskId: string; stepId: string } | null = null;
   let draggingGoal: { id: string; startX: number; startY: number; offsetX: number; offsetY: number; moved: boolean } | null = null;
   let goalMenu: HTMLElement | null = null;
+  // New presets supersede the old shared zoom; a newly saved override still applies to both mirrors.
+  const ZOOM_KEY = 'mirror.defaultZoom.v2';
+  const STEP_KEY = 'mirror.selectedStep';
+  const PREVIEW_DISMISSED_KEY = 'mirror.preview.v1.dismissed';
+  const savedZoom = localStorage.getItem(ZOOM_KEY);
+  let defaultZoom: number | null = savedZoom !== null && Number(savedZoom) >= 0.22 && Number(savedZoom) <= 4.5
+    ? Number(savedZoom) : null;
+  let selectedStepId = localStorage.getItem(STEP_KEY);
+  let zoomTimer = 0;
+  let nextDayTimer = 0;
+  const zoomBadge = document.createElement('div');
+  zoomBadge.className = 'mirror-zoom-badge'; zoomBadge.hidden = true;
+  root.appendChild(zoomBadge);
 
   // --- shared data ---
 
@@ -62,90 +77,151 @@ export function startLauncher(root: HTMLElement): void {
     layout = buildLayout(data);
   }
 
-  function closeOverlay(): void { overlay?.remove(); overlay = null; }
-
-  function showTargetEditor(record: Goal | Task, save: (targetAt?: number, targetLabel?: string) => Promise<void>): void {
-    closeOverlay();
-    const panel = document.createElement('div'); panel.className = 'mirror-overlay mirror-target-editor';
-    panel.setAttribute('role', 'dialog'); panel.setAttribute('aria-label', `Target for ${'name' in record ? record.name : record.text}`);
-    const title = document.createElement('strong'); title.textContent = `Target · ${'name' in record ? record.name : record.text}`;
-    const info = document.createElement('p'); info.textContent = 'Optional. A direction, not a deadline warning.';
-    const month = document.createElement('button'); month.textContent = 'This month';
-    const semester = document.createElement('button'); semester.textContent = 'This semester';
-    const date = document.createElement('input'); date.type = 'date'; date.setAttribute('aria-label', 'Custom target date');
-    const custom = document.createElement('button'); custom.textContent = 'Choose date';
-    const clear = document.createElement('button'); clear.textContent = 'No target';
-    const cancel = document.createElement('button'); cancel.textContent = 'Cancel';
-    const choose = (at?: number, label?: string) => void save(at, label).then(closeOverlay);
-    month.addEventListener('click', () => {
-      const now = new Date(); choose(new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59).getTime(), 'This month');
-    });
-    semester.addEventListener('click', () => {
-      const now = new Date(); choose(new Date(now.getFullYear(), now.getMonth() < 6 ? 6 : 12, 0, 23, 59, 59).getTime(), 'This semester');
-    });
-    custom.addEventListener('click', () => {
-      if (date.value) choose(new Date(`${date.value}T23:59:59`).getTime(), undefined);
-    });
-    clear.addEventListener('click', () => choose()); cancel.addEventListener('click', closeOverlay);
-    panel.append(title, info, month, semester, date, custom, clear, cancel);
-    root.appendChild(panel); overlay = panel;
+  function updatePreviewButton(): void {
+    const button = mirrorEl?.querySelector<HTMLButtonElement>('.mirror-preview-button');
+    if (!button) return;
+    const previewCount = data.goals.filter(goal => goal.id.startsWith(PREVIEW_PREFIX)).length;
+    button.textContent = previewCount ? `Remove preview · ${previewCount} areas` : 'Add preview data';
+    button.setAttribute('aria-label', previewCount ? 'Remove preview areas and their data' : 'Add temporary preview areas');
   }
 
-  function formatTarget(record: Goal | Task): string {
-    return record.targetAt ? `${record.targetLabel ? `${record.targetLabel} · ` : ''}${new Date(record.targetAt).toLocaleDateString()}` : 'Whenever you’re ready';
+  async function addPreview(): Promise<void> {
+    if (data.goals.some(goal => goal.id.startsWith(PREVIEW_PREFIX))) return;
+    const preview = makePreview(data.goals);
+    for (const goal of preview.goals) await db.saveGoal(goal);
+    for (const task of preview.tasks) await db.saveTask(task);
+    for (const action of preview.actions) await db.saveAction(action);
+    await reloadData(); refreshMirror(); refreshArea();
   }
 
-  function progressText(goalId: string, taskId?: string): { now: string; next: string; target: string; history: string[] } {
-    const goal = data.goals.find(g => g.id === goalId);
-    const subgoals = (data.tasks ?? []).filter(t => t.goalId === goalId);
-    const task = subgoals.find(t => t.id === taskId);
-    const steps = task ? task.steps ?? [] : subgoals.flatMap(t => t.steps ?? []);
-    const efforts = steps.flatMap(s => s.efforts ?? []);
-    const done = task ? steps.filter(s => s.completedAt).length : subgoals.filter(t => t.completedAt).length;
-    const total = task ? steps.length : subgoals.length;
-    const next = steps.find(s => !s.completedAt)?.text ?? efforts.find(e => !e.completedAt)?.text
-      ?? (!task ? subgoals.find(t => !t.completedAt)?.text : undefined) ?? 'Keep going at your pace';
-    const dated = [
-      ...subgoals.filter(t => !task || task.id === t.id).map(t => ({ text: `Subgoal · ${t.text}`, at: t.completedAt ?? t.createdAt })),
-      ...steps.map(s => ({ text: `Task · ${s.text}`, at: s.completedAt ?? s.createdAt })),
-      ...efforts.map(e => ({ text: `Effort · ${e.text}`, at: e.completedAt ?? e.createdAt })),
-      ...(!task ? data.actions.filter(a => a.goalId === goalId).map(a => ({ text: a.text, at: a.timestamp })) : []),
-    ].filter(event => !!event.at).sort((a, b) => b.at! - a.at!);
-    return { now: `${done} / ${total} ${task ? 'tasks' : 'subgoals'} complete`, next, target: formatTarget(task ?? goal!),
-      history: dated.map(e => `${new Date(e.at!).toLocaleDateString()} · ${e.text}`) };
+  async function removePreview(): Promise<void> {
+    const previewIds = data.goals.filter(goal => goal.id.startsWith(PREVIEW_PREFIX)).map(goal => goal.id);
+    if (!previewIds.length || !confirm('Remove all preview areas and anything added inside them? Your own areas stay unchanged.')) return;
+    if (openAreaId && previewIds.includes(openAreaId)) closeArea();
+    localStorage.setItem(PREVIEW_DISMISSED_KEY, '1');
+    for (const id of previewIds) await db.deleteGoal(id);
+    await reloadData(); refreshMirror(); refreshArea();
   }
 
-  function showProgressView(goalId: string, taskId?: string): void {
-    closeOverlay();
-    const details = progressText(goalId, taskId);
-    const panel = document.createElement('div'); panel.className = 'mirror-overlay mirror-progress-view';
-    panel.setAttribute('role', 'dialog'); panel.setAttribute('aria-label', 'Progress and timeline');
-    const title = document.createElement('strong'); title.textContent = taskId
-      ? (data.tasks ?? []).find(t => t.id === taskId)?.text ?? 'Subgoal' : data.goals.find(g => g.id === goalId)?.name ?? 'Area';
-    const strip = document.createElement('div'); strip.className = 'mirror-progress-strip';
-    for (const [key, value] of [['Now', details.now], ['Next', details.next], ['Target', details.target]]) {
-      const cell = document.createElement('div'); const label = document.createElement('small'); label.textContent = key;
-      const text = document.createElement('span'); text.textContent = value; cell.append(label, text); strip.appendChild(cell);
+  function showZoom(zoom: number): void {
+    zoomBadge.hidden = false;
+    zoomBadge.replaceChildren();
+    const value = document.createElement('span'); value.textContent = `${Math.round(zoom * 100)}%`;
+    const save = document.createElement('button'); save.type = 'button'; save.textContent = 'Set default';
+    save.setAttribute('aria-label', 'Use this zoom by default on both mirrors');
+    save.addEventListener('click', () => {
+      defaultZoom = zoom;
+      localStorage.setItem(ZOOM_KEY, zoom.toString());
+      save.textContent = 'Saved';
+      hideLater();
+    });
+    zoomBadge.append(value, save);
+    hideLater();
+  }
+
+  function hideLater(): void {
+    window.clearTimeout(zoomTimer);
+    zoomTimer = window.setTimeout(() => { zoomBadge.hidden = true; }, 2500);
+  }
+
+  function selectStep(id: string): void {
+    selectedStepId = id;
+    localStorage.setItem(STEP_KEY, id);
+    renderTaskWidgets();
+  }
+
+  function renderTaskWidgets(): void {
+    for (const widget of root.querySelectorAll<HTMLElement>('.mirror-task-widget')) {
+      const expanded = widget.classList.contains('expanded');
+      const scopeId = widget.dataset.areaId;
+      const tasks = (data.tasks ?? []).filter(task => !scopeId || task.goalId === scopeId)
+        .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+      const remaining = tasks.flatMap(task => (task.steps ?? []).filter(step => !step.completedAt).map(step => ({ task, step })));
+      const selected = remaining.find(item => item.step.id === selectedStepId) ?? remaining[0];
+      widget.replaceChildren();
+      widget.classList.toggle('expanded', expanded && !!selected);
+      if (!selected) { widget.hidden = true; continue; }
+      widget.hidden = false;
+      const head = document.createElement('div'); head.className = 'mirror-widget-head';
+      const name = document.createElement('span'); name.textContent = selected.step.text;
+      name.title = selected.step.text;
+      const arrow = document.createElement('button'); arrow.type = 'button';
+      arrow.textContent = widget.classList.contains('expanded') ? '⌃' : '⌄';
+      arrow.setAttribute('aria-label', 'Choose an unfinished task');
+      arrow.setAttribute('aria-expanded', String(widget.classList.contains('expanded')));
+      arrow.addEventListener('click', () => {
+        widget.classList.toggle('expanded'); renderTaskWidgets();
+      });
+      head.append(name, arrow); widget.appendChild(head);
+      if (selected.step.estimatedDays) {
+        const days = taskDays(selected.step, selected.task.createdAt);
+        const grid = document.createElement('div'); grid.className = 'mirror-widget-grid';
+        grid.setAttribute('role', 'grid'); grid.setAttribute('aria-label', `Day boxes for ${selected.step.text}`);
+        const total = days.green + days.remaining + days.red;
+        // A sliding window keeps the corner widget small even for long estimates.
+        const start = total > 28 ? Math.max(0, Math.min(days.green - 14, total - 28)) : 0;
+        for (let index = start; index < Math.min(total, start + 28); index++) {
+          const passed = index < days.green || index >= days.green + days.remaining;
+          const box = document.createElement('span'); box.className = `mirror-widget-box${passed ? ' passed' : ''}`;
+          box.textContent = passed ? '×' : '';
+          box.setAttribute('role', 'gridcell');
+          box.setAttribute('aria-label', `Day ${index + 1}: ${passed ? 'passed' : 'remaining'}`);
+          grid.appendChild(box);
+        }
+        widget.appendChild(grid);
+        const summary = document.createElement('small'); summary.className = 'mirror-widget-summary';
+        summary.textContent = `${days.green}/${selected.step.estimatedDays} days${days.red ? ` · +${days.red} extra` : ''}`;
+        widget.appendChild(summary);
+      } else {
+        const unset = document.createElement('small'); unset.className = 'mirror-widget-summary';
+        unset.textContent = 'Set a day estimate ▾'; widget.appendChild(unset);
+      }
+      if (!widget.classList.contains('expanded')) continue;
+      const choices = document.createElement('div'); choices.className = 'mirror-widget-choices';
+      for (const item of remaining) {
+        const button = document.createElement('button'); button.type = 'button';
+        button.className = item.step.id === selected.step.id ? 'active' : '';
+        button.textContent = scopeId ? item.step.text : `${item.task.text} · ${item.step.text}`;
+        button.addEventListener('click', () => {
+          widget.classList.remove('expanded'); selectStep(item.step.id);
+        });
+        choices.appendChild(button);
+      }
+      widget.appendChild(choices);
+      const edit = document.createElement('form'); edit.className = 'mirror-widget-edit';
+      const input = document.createElement('input'); input.type = 'number'; input.min = '1'; input.max = '3650';
+      input.inputMode = 'numeric'; input.placeholder = 'Days'; input.value = selected.step.estimatedDays?.toString() ?? '';
+      input.setAttribute('aria-label', 'Estimated number of days');
+      const save = document.createElement('button'); save.type = 'submit'; save.textContent = 'Save';
+      edit.append(input, save);
+      edit.addEventListener('submit', event => {
+        event.preventDefault();
+        const estimate = input.value ? Number(input.value) : undefined;
+        if (estimate !== undefined && (!Number.isInteger(estimate) || estimate < 1 || estimate > 3650)) {
+          input.setCustomValidity('Choose 1 to 3650 days'); input.reportValidity(); return;
+        }
+        input.setCustomValidity(''); save.disabled = true;
+        void (async () => {
+          const latest = (await db.loadData()).tasks?.find(task => task.id === selected.task.id);
+          if (!latest) return;
+          await db.saveTask({ ...latest, steps: (latest.steps ?? []).map(step => step.id === selected.step.id
+            ? { ...step, estimatedDays: estimate, daysStartedAt: estimate ? step.daysStartedAt ?? Date.now() : undefined }
+            : step) });
+          await reloadData(); refreshMirror(); refreshArea();
+        })().finally(() => { save.disabled = false; });
+      });
+      input.addEventListener('input', () => input.setCustomValidity(''));
+      widget.appendChild(edit);
     }
-    const timeline = document.createElement('button'); timeline.textContent = 'Timeline';
-    const history = document.createElement('div'); history.className = 'mirror-progress-history'; history.hidden = true;
-    for (const entry of details.history) { const row = document.createElement('p'); row.textContent = entry; history.appendChild(row); }
-    if (!details.history.length) { const empty = document.createElement('p'); empty.textContent = 'Your story starts here.'; history.appendChild(empty); }
-    timeline.addEventListener('click', () => { history.hidden = !history.hidden; });
-    const close = document.createElement('button'); close.textContent = 'Close'; close.addEventListener('click', closeOverlay);
-    panel.append(title, strip, timeline, history, close); root.appendChild(panel); overlay = panel;
   }
 
   function fitView(canvasW: number, canvasH: number): Viewport {
     const b = layout.bounds;
-    const bw = Math.max(1, b.maxX - b.minX);
     const bh = Math.max(1, b.maxY - b.minY);
-    const padX = Math.min(56, canvasW * 0.07);
     const padTop = Math.min(120, canvasH * 0.12);
     const padBottom = Math.min(80, canvasH * 0.1);
-    const availW = Math.max(120, canvasW - padX * 2);
     const availH = Math.max(120, canvasH - padTop - padBottom);
-    const zoom = Math.max(0.8, Math.min(1.45, availW / bw));
+    const zoom = defaultZoom ?? 0.5;
     const cx = (b.minX + b.maxX) / 2;
     const cy = b.minY + Math.min(bh, availH / zoom) / 2;
     return {
@@ -407,7 +483,9 @@ export function startLauncher(root: HTMLElement): void {
   }
 
   function closeArea(updateHash = true): void {
-    closeOverlay();
+    zoomBadge.hidden = true;
+    window.clearTimeout(zoomTimer);
+    heldStep = null;
     draggingSubgoal = null;
     connectingFrom = null;
     subgoalMenu?.remove();
@@ -451,10 +529,10 @@ export function startLauncher(root: HTMLElement): void {
     const bounds = aspectLayout?.bounds ?? { minX: -210, maxX: 210, minY: -90, maxY: 420 };
     const active = aspectLayout?.goals.find(g => !g.goal.completedAt && (aspectLayout?.subgoalSteps?.get(g.goal.id)?.length ?? 0) > 0);
     if (active) {
-      const zoom = Math.min(0.8, (size.width - 24) / 460);
+      const zoom = defaultZoom ?? 0.3;
       return { x: size.width / 2 - active.x * zoom, y: size.height * 0.48 - active.y * zoom, zoom };
     }
-    const zoom = Math.max(0.8, Math.min(1.1, (size.width - 28) / 350));
+    const zoom = defaultZoom ?? 0.3;
     const first = aspectLayout?.goals.length === 1 ? aspectLayout.goals[0] : null;
     return { x: size.width / 2 - (first?.x ?? 0) * zoom,
       y: Math.min(size.height * 0.39, 320) - bounds.minY * zoom, zoom };
@@ -486,10 +564,11 @@ export function startLauncher(root: HTMLElement): void {
     heading.append(title, summary);
     top.append(close, heading, add);
     const hint = document.createElement('p'); hint.className = 'mirror-aspect-hint';
-    const timeStrip = document.createElement('button'); timeStrip.type = 'button';
-    timeStrip.className = 'mirror-time-strip'; timeStrip.setAttribute('aria-label', 'Open Now Next Target and Timeline');
-    timeStrip.addEventListener('click', () => showProgressView(id));
-    areaEl.append(canvas, top, timeStrip, hint);
+    areaEl.append(canvas, top, hint);
+    const taskWidget = document.createElement('aside');
+    taskWidget.className = 'mirror-task-widget'; taskWidget.dataset.areaId = id;
+    taskWidget.setAttribute('aria-label', 'Current task days');
+    areaEl.appendChild(taskWidget);
     root.appendChild(areaEl);
     aspectLayout = buildAspectLayout(id);
     aspectRenderer = createRenderer(canvas, { maxDpr: 1.5, staticCache: true, skillTree: true, showTasks: false, showCounts: false });
@@ -550,9 +629,12 @@ export function startLauncher(root: HTMLElement): void {
       const list = document.createElement('div'); list.className = 'mirror-steps-list';
       const form = document.createElement('form'); form.className = 'mirror-steps-form';
       const input = document.createElement('input'); input.type = 'text'; input.maxLength = 100;
-      input.placeholder = 'Add a small step…'; input.setAttribute('aria-label', 'New task');
+      input.placeholder = 'Add a task…'; input.setAttribute('aria-label', 'New task');
+      const days = document.createElement('input'); days.type = 'number'; days.min = '1'; days.max = '3650';
+      days.inputMode = 'numeric'; days.placeholder = 'Days'; days.setAttribute('aria-label', 'Estimated days (optional)');
+      days.className = 'mirror-step-days-input';
       const add = document.createElement('button'); add.type = 'submit'; add.textContent = '＋';
-      add.setAttribute('aria-label', 'Add task'); form.append(input, add);
+      add.setAttribute('aria-label', 'Add task'); form.append(input, days, add);
       panel.append(header, count, list, form);
       areaEl.appendChild(panel); subgoalTasksPanel = panel;
       function render(): void {
@@ -573,6 +655,34 @@ export function startLauncher(root: HTMLElement): void {
           toggle.setAttribute('aria-label', `${step.completedAt ? 'Mark incomplete' : 'Complete'} ${step.text}`);
           const label = document.createElement('span'); label.textContent = step.text;
           if (step.completedAt) row.classList.add('done');
+          let badge: HTMLElement | null = null;
+          if (step.estimatedDays) {
+            const progress = taskDays(step, current.createdAt);
+            badge = document.createElement('small'); badge.className = 'mirror-step-day-badge';
+            badge.textContent = progress.overdue ? `+${progress.red}d` : step.completedAt ? 'Done'
+              : `${progress.remaining}d`;
+            if (progress.overdue) row.classList.add('overdue');
+          }
+          let holdTimer = 0, suppressClick = false;
+          let holdX = 0, holdY = 0;
+          row.addEventListener('pointerdown', event => {
+            if (event.pointerType === 'mouse' && event.button !== 0) return;
+            holdX = event.clientX; holdY = event.clientY;
+            window.clearTimeout(holdTimer);
+            holdTimer = window.setTimeout(() => {
+              holdTimer = 0; suppressClick = true; selectStep(step.id);
+              window.setTimeout(() => { suppressClick = false; }, 550);
+            }, 500);
+          });
+          row.addEventListener('pointermove', event => {
+            if (Math.hypot(event.clientX - holdX, event.clientY - holdY) > 8) window.clearTimeout(holdTimer);
+          });
+          row.addEventListener('pointerup', () => window.clearTimeout(holdTimer));
+          row.addEventListener('pointercancel', () => window.clearTimeout(holdTimer));
+          row.addEventListener('click', event => {
+            if (suppressClick) { suppressClick = false; event.preventDefault(); event.stopImmediatePropagation(); }
+          }, true);
+          label.addEventListener('click', () => selectStep(step.id));
           toggle.addEventListener('click', () => void updateStep(id, step.id, !step.completedAt).then(render));
           const extend = document.createElement('button'); extend.type = 'button'; extend.textContent = '＋ effort';
           extend.className = 'mirror-step-extend'; extend.setAttribute('aria-label', `Add effort to ${step.text}`);
@@ -605,7 +715,9 @@ export function startLauncher(root: HTMLElement): void {
             await saveSubgoal({ ...latest, steps: (latest.steps ?? []).filter(s => s.id !== step.id) });
             render();
           })());
-          row.append(toggle, label, extend, remove); group.appendChild(row);
+          row.append(toggle, label);
+          if (badge) row.appendChild(badge);
+          row.append(extend, remove); group.appendChild(row);
           for (const effort of step.efforts ?? []) {
             const child = document.createElement('div'); child.className = `mirror-effort-row${effort.completedAt ? ' done' : ''}`;
             const bubble = document.createElement('button'); bubble.type = 'button'; bubble.className = 'mirror-step-toggle';
@@ -630,14 +742,23 @@ export function startLauncher(root: HTMLElement): void {
         const text = input.value.trim();
         const current = (data.tasks ?? []).find(t => t.id === id);
         if (!text || !current) return;
+        const estimatedDays = days.value ? Number(days.value) : undefined;
+        if (estimatedDays !== undefined && (!Number.isInteger(estimatedDays) || estimatedDays < 1 || estimatedDays > 3650)) {
+          days.setCustomValidity('Choose between 1 and 3650 days'); days.reportValidity(); return;
+        }
+        days.setCustomValidity('');
         add.disabled = true;
         void (async () => {
           try {
-            await saveSubgoal({ ...current, steps: [...(current.steps ?? []), { id: uid('step'), text, createdAt: Date.now() }] });
-            input.value = ''; render();
+            const now = Date.now();
+            const newStep = { id: uid('step'), text, createdAt: now, estimatedDays, daysStartedAt: estimatedDays ? now : undefined };
+            await saveSubgoal({ ...current, steps: [...(current.steps ?? []), newStep] });
+            selectStep(newStep.id);
+            input.value = ''; days.value = ''; render();
           } finally { add.disabled = false; }
         })();
       });
+      days.addEventListener('input', () => days.setCustomValidity(''));
       render(); input.focus();
     }
     async function updateStep(taskId: string, stepId: string, complete: boolean): Promise<void> {
@@ -710,15 +831,6 @@ export function startLauncher(root: HTMLElement): void {
       const steps = document.createElement('button'); steps.type = 'button';
       steps.textContent = `Tasks (${(task.steps ?? []).filter(s => s.completedAt).length}/${task.steps?.length ?? 0})`;
       steps.addEventListener('click', () => { hideSubgoalMenu(); showTasksPanel(id); });
-      const progress = document.createElement('button'); progress.type = 'button'; progress.textContent = 'Now → Next → Target';
-      progress.addEventListener('click', () => { hideSubgoalMenu(); showProgressView(task.goalId, id); });
-      const target = document.createElement('button'); target.type = 'button'; target.textContent = 'Set target';
-      target.addEventListener('click', () => {
-        hideSubgoalMenu(); showTargetEditor(task, async (targetAt, targetLabel) => {
-          const current = (data.tasks ?? []).find(t => t.id === id);
-          if (current) await saveSubgoal({ ...current, targetAt, targetLabel });
-        });
-      });
       const connect = document.createElement('button'); connect.type = 'button'; connect.textContent = 'Connect to…';
       connect.addEventListener('click', () => {
         hideSubgoalMenu(); connectingFrom = id; updateAspectSummary();
@@ -765,13 +877,16 @@ export function startLauncher(root: HTMLElement): void {
       });
       const cancel = document.createElement('button'); cancel.type = 'button'; cancel.textContent = 'Cancel';
       cancel.addEventListener('click', hideSubgoalMenu);
-      menu.append(heading, steps, progress, target, connect, ...disconnectButtons, reset, remove, cancel);
+      menu.append(heading, steps, connect, ...disconnectButtons, reset, remove, cancel);
       areaEl.appendChild(menu);
       subgoalMenu = menu;
     }
     detachAspectInteraction = attachInteraction({
       canvas, getViewport: () => aspectViewport,
-      setViewport: next => { aspectViewport = next; aspectRenderer?.update({ viewport: next }); },
+      setViewport: next => {
+        if (Math.abs(next.zoom - aspectViewport.zoom) > 0.001) showZoom(next.zoom);
+        aspectViewport = next; aspectRenderer?.update({ viewport: next });
+      },
       onTap: (x, y) => {
         hideSubgoalMenu();
         if (connectingFrom) {
@@ -788,6 +903,7 @@ export function startLauncher(root: HTMLElement): void {
         }
         const step = hitTestStep(x, y);
         if (step) {
+          selectStep(step.stepId);
           if (step.effortId) void updateEffort(step.taskId, step.stepId, step.effortId, step.complete);
           else void updateStep(step.taskId, step.stepId, step.complete);
           return;
@@ -797,9 +913,18 @@ export function startLauncher(root: HTMLElement): void {
       },
       onHover: () => {}, onLeave: () => {},
       onGestureStart: () => { cancelAnimationFrame(cameraRaf); hideSubgoalMenu(); },
-      onResetView: () => { aspectViewport = aspectFit(); aspectRenderer?.update({ viewport: aspectViewport }); },
+      onResetView: () => {
+        const next = aspectFit();
+        if (Math.abs(next.zoom - aspectViewport.zoom) > 0.001) showZoom(next.zoom);
+        aspectViewport = next; aspectRenderer?.update({ viewport: next });
+      },
       onInteractionChange: active => aspectRenderer?.setInteracting(active),
       onLongPress: (x, y) => {
+        const step = hitTestStep(x, y);
+        if (step) {
+          heldStep = { taskId: step.taskId, stepId: step.stepId };
+          return;
+        }
         const node = hitTestSubgoal(x, y);
         if (!node) return;
         const rect = canvas.getBoundingClientRect();
@@ -811,6 +936,7 @@ export function startLauncher(root: HTMLElement): void {
         };
       },
       onLongPressMove: (x, y) => {
+        if (heldStep) return;
         const drag = draggingSubgoal;
         if (!drag || !openAreaId) return;
         if (!drag.moved && Math.hypot(x - drag.startX, y - drag.startY) < 8) return;
@@ -824,6 +950,11 @@ export function startLauncher(root: HTMLElement): void {
         if (aspectLayout) aspectRenderer?.update({ layout: aspectLayout });
       },
       onLongPressEnd: () => {
+        if (heldStep) {
+          const step = heldStep; heldStep = null;
+          selectStep(step.stepId);
+          return;
+        }
         const drag = draggingSubgoal;
         draggingSubgoal = null;
         if (!drag) return;
@@ -843,6 +974,7 @@ export function startLauncher(root: HTMLElement): void {
       },
     });
     updateAspectSummary();
+    renderTaskWidgets();
   }
 
   function refreshArea(): void {
@@ -850,21 +982,13 @@ export function startLauncher(root: HTMLElement): void {
     aspectLayout = buildAspectLayout(openAreaId);
     if (aspectLayout) aspectRenderer.update({ layout: aspectLayout });
     updateAspectSummary();
+    renderTaskWidgets();
   }
 
   function updateAspectSummary(): void {
     if (!areaEl || !openAreaId) return;
     const tasks = (data.tasks ?? []).filter(t => t.goalId === openAreaId)
     areaEl.querySelector('.mirror-aspect-count')!.textContent = `${tasks.filter(t => t.completedAt).length} / ${tasks.length} subgoals`;
-    const info = progressText(openAreaId);
-    const strip = areaEl.querySelector('.mirror-time-strip')!;
-    strip.replaceChildren();
-    for (const [label, value] of [['Now', info.now], ['Next', info.next], ['Target', info.target]]) {
-      const cell = document.createElement('span');
-      const heading = document.createElement('small'); heading.textContent = label;
-      const detail = document.createElement('span'); detail.textContent = value;
-      cell.append(heading, detail); strip.appendChild(cell);
-    }
     areaEl.querySelector('.mirror-aspect-hint')!.textContent = connectingFrom
       ? 'Tap another subgoal to connect · Tap back to cancel'
       : tasks.length
@@ -927,8 +1051,23 @@ export function startLauncher(root: HTMLElement): void {
       <div class="launcher-action-detail" hidden></div>
     `;
     root.appendChild(mirrorEl);
+    const previewButton = document.createElement('button');
+    previewButton.type = 'button'; previewButton.className = 'mirror-preview-button';
+    previewButton.addEventListener('click', () => {
+      previewButton.disabled = true;
+      void (data.goals.some(goal => goal.id.startsWith(PREVIEW_PREFIX)) ? removePreview() : addPreview())
+        .catch(() => { previewButton.textContent = 'Preview failed · tap to retry'; })
+        .finally(() => { previewButton.disabled = false; });
+    });
+    mirrorEl.appendChild(previewButton);
+    updatePreviewButton();
+    const taskWidget = document.createElement('aside');
+    taskWidget.className = 'mirror-task-widget';
+    taskWidget.setAttribute('aria-label', 'Current task days');
+    mirrorEl.appendChild(taskWidget);
     mirrorEl.querySelector('.mirror-add')!.addEventListener('click', () => mountHome());
     updateMirrorSummary();
+    renderTaskWidgets();
 
     const canvas = mirrorEl.querySelector<HTMLCanvasElement>('.launcher-mirror-canvas')!;
     const actionDetail = mirrorEl.querySelector<HTMLElement>('.launcher-action-detail')!;
@@ -948,17 +1087,6 @@ export function startLauncher(root: HTMLElement): void {
       menu.setAttribute('role', 'dialog');
       menu.setAttribute('aria-label', `${goal.name} options`);
       const heading = document.createElement('strong'); heading.textContent = goal.name;
-      const progress = document.createElement('button'); progress.type = 'button'; progress.textContent = 'Now → Next → Target';
-      progress.addEventListener('click', () => { hideGoalMenu(); showProgressView(id); });
-      const target = document.createElement('button'); target.type = 'button'; target.textContent = 'Set target';
-      target.addEventListener('click', () => {
-        hideGoalMenu(); showTargetEditor(goal, async (targetAt, targetLabel) => {
-          const current = data.goals.find(g => g.id === id);
-          if (!current) return;
-          await db.saveGoal({ ...current, targetAt, targetLabel });
-          await reloadData(); refreshMirror(); refreshArea();
-        });
-      });
       const reset = document.createElement('button'); reset.type = 'button'; reset.textContent = 'Reset position';
       reset.addEventListener('click', () => {
         hideGoalMenu();
@@ -980,7 +1108,7 @@ export function startLauncher(root: HTMLElement): void {
       });
       const cancel = document.createElement('button'); cancel.type = 'button'; cancel.textContent = 'Cancel';
       cancel.addEventListener('click', hideGoalMenu);
-      menu.append(heading, progress, target, reset, remove, cancel);
+      menu.append(heading, reset, remove, cancel);
       mirrorEl?.appendChild(menu);
       goalMenu = menu;
     }
@@ -1023,7 +1151,8 @@ export function startLauncher(root: HTMLElement): void {
       showTasks: false,
     });
 
-    viewport = { x: 0, y: 0, zoom: 1 };
+    const initialSize = renderer.getSize();
+    viewport = fitView(initialSize.width, initialSize.height);
     renderer.update({
       layout,
       thenDate,
@@ -1084,6 +1213,7 @@ export function startLauncher(root: HTMLElement): void {
       canvas,
       getViewport: () => viewport,
       setViewport: (next) => {
+        if (Math.abs(next.zoom - viewport.zoom) > 0.001) showZoom(next.zoom);
         viewport = next;
         renderer?.update({ viewport });
       },
@@ -1104,7 +1234,9 @@ export function startLauncher(root: HTMLElement): void {
       onResetView: () => {
         if (!renderer) return;
         const size = renderer.getSize();
-        viewport = fitView(size.width, size.height);
+        const next = fitView(size.width, size.height);
+        if (Math.abs(next.zoom - viewport.zoom) > 0.001) showZoom(next.zoom);
+        viewport = next;
         renderer.update({ viewport });
       },
       onInteractionChange: (active) => renderer?.setInteracting(active),
@@ -1197,6 +1329,8 @@ export function startLauncher(root: HTMLElement): void {
 
   function refreshMirror(): void {
     updateMirrorSummary();
+    updatePreviewButton();
+    renderTaskWidgets();
     if (!renderer) return;
     const now = Date.now();
     const dataStart = computeDataStart(data, now);
@@ -1221,7 +1355,7 @@ export function startLauncher(root: HTMLElement): void {
       const next = (data.tasks ?? []).flatMap(t => (t.steps ?? []).map(s => ({ area: t.text, step: s })))
         .find(item => !item.step.completedAt);
       hint.textContent = next ? `A gentle next step · ${next.step.text}` : data.goals.length
-        ? 'Tap an area to explore · Hold to set a target' : 'Tap + to add your first area';
+        ? 'Tap an area to explore your goals' : 'Tap + to add your first area';
     }
   }
 
@@ -1290,9 +1424,36 @@ export function startLauncher(root: HTMLElement): void {
 
   window.addEventListener('hashchange', onHashChange);
 
+  function redrawDayState(): void {
+    renderTaskWidgets();
+    if (aspectLayout) aspectRenderer?.update({ layout: aspectLayout });
+  }
+  function scheduleNextDay(): void {
+    window.clearTimeout(nextDayTimer);
+    if (document.hidden) return;
+    const midnight = new Date(); midnight.setHours(24, 0, 0, 0);
+    nextDayTimer = window.setTimeout(() => { redrawDayState(); scheduleNextDay(); }, midnight.getTime() - Date.now() + 100);
+  }
+  scheduleNextDay();
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      window.clearTimeout(nextDayTimer);
+      window.clearTimeout(zoomTimer);
+      window.clearTimeout(placeholderTimer);
+      zoomBadge.hidden = true;
+      cancelAnimationFrame(cameraRaf);
+      return;
+    }
+    scheduleNextDay();
+    void reloadData().then(() => {
+      if (document.hidden) return;
+      refreshMirror(); refreshArea(); redrawDayState();
+    });
+  });
+
   const initialArea = location.hash.match(/^#\/mirror\/area\/(.+)$/);
   if (!initialArea && location.hash !== '#/mirror') history.replaceState(null, '', '#/mirror');
-  void showScreen('mirror').then(() => {
+  void showScreen('mirror').then(async () => {
     if (initialArea) {
       const id = decodeURIComponent(initialArea[1]);
       if (data.goals.some(g => g.id === id)) showArea(id, false);

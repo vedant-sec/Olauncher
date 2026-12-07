@@ -1,6 +1,6 @@
 import { Effect, Layout, Viewport } from '../types';
 import { getGlowSprite, getWhiteGlowSprite } from './sprites';
-import { drawSkillTree } from './skillTree';
+import { drawSkillTree, drawSkillTreeLabels } from './skillTree';
 
 export interface RenderState {
   layout: Layout;
@@ -105,11 +105,13 @@ export function createRenderer(canvas: HTMLCanvasElement, options: RendererOptio
 
   function requestRender(): void {
     dirty = true;
+    if (document.hidden) return;
     if (!raf) raf = requestAnimationFrame(renderFrame);
   }
 
   function renderFrame(now: number): void {
     raf = 0;
+    if (document.hidden) return;
     if (dirty || effects.length > 0) {
       if (lastFrameAt) frameMs = now - lastFrameAt;
       lastFrameAt = now;
@@ -553,6 +555,8 @@ export function createRenderer(canvas: HTMLCanvasElement, options: RendererOptio
       ctx.fillRect(0, 0, width, height);
       const sc = ensureStaticCache();
       const scale = vp.zoom / cacheViewport.zoom;
+      // A scaled cache is only a gesture preview; render artwork at the final zoom.
+      if (!interacting && (vp.x !== cacheViewport.x || vp.y !== cacheViewport.y || vp.zoom !== cacheViewport.zoom)) staticCacheDirty = true;
       if (Math.abs(vp.x - cacheViewport.x * scale) > width * 0.2 ||
           Math.abs(vp.y - cacheViewport.y * scale) > height * 0.2 ||
           scale > 1.7 || scale < 0.6) staticCacheDirty = true;
@@ -564,7 +568,7 @@ export function createRenderer(canvas: HTMLCanvasElement, options: RendererOptio
         sctx.translate(width * 0.25, height * 0.25);
         sctx.translate(vp.x, vp.y);
         sctx.scale(vp.zoom, vp.zoom);
-        drawSkillTree(sctx, layout, options.showTasks ?? true, options.showLabels ?? true, options.showCounts ?? true);
+        drawSkillTree(sctx, layout, options.showTasks ?? true);
         cacheViewport = { ...vp };
         staticCacheDirty = false;
       }
@@ -579,6 +583,13 @@ export function createRenderer(canvas: HTMLCanvasElement, options: RendererOptio
       ctx.scale(vp.zoom, vp.zoom);
       drawEffects(ctx, vp, now);
       ctx.restore();
+      if (options.showLabels ?? true) {
+        ctx.save();
+        ctx.translate(vp.x, vp.y);
+        ctx.scale(vp.zoom, vp.zoom);
+        drawSkillTreeLabels(ctx, layout, vp.zoom, options.showCounts ?? true);
+        ctx.restore();
+      }
       return;
     }
     const margin = 90;
@@ -648,7 +659,10 @@ export function createRenderer(canvas: HTMLCanvasElement, options: RendererOptio
     if (document.visibilityState === 'hidden') {
       cancelAnimationFrame(raf);
       raf = 0;
+      effects.length = 0;
+      window.clearTimeout(interactionEndTimer);
     } else {
+      staticCacheDirty = true;
       requestRender();
     }
   }
@@ -688,6 +702,7 @@ export function createRenderer(canvas: HTMLCanvasElement, options: RendererOptio
       requestRender();
     },
     addEffect(effect: Effect): void {
+      if (document.hidden || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
       effects.push(effect);
       requestRender();
     },
@@ -697,6 +712,10 @@ export function createRenderer(canvas: HTMLCanvasElement, options: RendererOptio
     setInteracting(value: boolean): void {
       if (interacting === value) return;
       interacting = value;
+      if (document.hidden) {
+        window.clearTimeout(interactionEndTimer);
+        return;
+      }
       if (value) {
         markInput();
         window.clearTimeout(interactionEndTimer);
