@@ -19,6 +19,7 @@ export interface RendererOptions {
   showTasks?: boolean;
   showLabels?: boolean;
   showCounts?: boolean;
+  gamified?: boolean;
 }
 
 const FONT_STACK = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
@@ -156,7 +157,7 @@ export function createRenderer(canvas: HTMLCanvasElement, options: RendererOptio
       canvas.width = pixelW;
       canvas.height = pixelH;
     }
-    background = buildBackground();
+    background = options.skillTree ? null : buildBackground();
     staticCacheDirty = true;
     requestRender();
   }
@@ -551,7 +552,7 @@ export function createRenderer(canvas: HTMLCanvasElement, options: RendererOptio
 
     const { layout, viewport: vp, thenDate, nowCutoff } = state;
     if (options.skillTree) {
-      ctx.fillStyle = '#10101c';
+      ctx.fillStyle = '#000000';
       ctx.fillRect(0, 0, width, height);
       const sc = ensureStaticCache();
       const scale = vp.zoom / cacheViewport.zoom;
@@ -568,7 +569,7 @@ export function createRenderer(canvas: HTMLCanvasElement, options: RendererOptio
         sctx.translate(width * 0.25, height * 0.25);
         sctx.translate(vp.x, vp.y);
         sctx.scale(vp.zoom, vp.zoom);
-        drawSkillTree(sctx, layout, options.showTasks ?? true);
+        drawSkillTree(sctx, layout, options.showTasks ?? true, options.gamified ?? false);
         cacheViewport = { ...vp };
         staticCacheDirty = false;
       }

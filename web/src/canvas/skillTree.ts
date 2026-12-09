@@ -25,7 +25,7 @@ function star(ctx: CanvasRenderingContext2D, r: number, n: number, step: number)
   }
 }
 
-export function drawSkillTree(ctx: CanvasRenderingContext2D, layout: Layout, showTasks = true): void {
+export function drawSkillTree(ctx: CanvasRenderingContext2D, layout: Layout, showTasks = true, gamified = false): void {
   const tasksByGoal = new Map<string, NonNullable<Layout['tasks']>>();
   for (const entry of layout.tasks ?? []) {
     const list = tasksByGoal.get(entry.task.goalId) ?? [];
@@ -40,8 +40,11 @@ export function drawSkillTree(ctx: CanvasRenderingContext2D, layout: Layout, sho
     : layout.subgoalLinks.map(link => ({ a: layout.goalById.get(link.from), b: layout.goalById.get(link.to) }));
   for (const { a, b } of links) {
     if (!a || !b) continue;
-    ctx.strokeStyle = layout.subgoalLinks ? '#8065a5' : '#3b3150';
+    const linked = gamified && !!a.goal.completedAt && !!b.goal.completedAt;
+    ctx.strokeStyle = linked ? `hsl(${a.goal.color}, 100%, 72%)` : layout.subgoalLinks ? '#8065a5' : gamified ? '#24334a' : '#3b3150';
+    if (linked) { ctx.lineWidth = 2.8; ctx.shadowColor = `hsl(${a.goal.color}, 100%, 68%)`; ctx.shadowBlur = 16; }
     ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+    ctx.shadowBlur = 0; ctx.lineWidth = 1;
     for (let k = 1; k < 5; k++) {
       const x = a.x + (b.x - a.x) * k / 5;
       const y = a.y + (b.y - a.y) * k / 5;
@@ -121,6 +124,22 @@ export function drawSkillTree(ctx: CanvasRenderingContext2D, layout: Layout, sho
     }
     ctx.fillStyle = legacy ? `hsl(${hue}, 96%, 78%)` : '#746081';
     ctx.beginPath(); ctx.arc(0, 0, 5, 0, TAU); ctx.fill();
+    const completedSubgoals = areaTasks.filter(entry => entry.task.completedAt).length;
+    if (gamified && (goal.completedAt || completedSubgoals || (layout.subgoalSteps && steps.some(step => step.completedAt)))) {
+      // Each completed milestone reveals a permanent outer halo and a new symbol.
+      const unlocked = (goal.completedAt ? 1 : 0) + completedSubgoals + steps.filter(step => step.completedAt).length;
+      ctx.strokeStyle = `hsl(${hue}, 100%, 72%)`;
+      ctx.shadowColor = `hsl(${hue}, 100%, 65%)`; ctx.shadowBlur = 12;
+      ctx.lineWidth = 1.3;
+      for (let ring = 0; ring < Math.min(3, unlocked); ring++) {
+        ctx.beginPath(); ctx.arc(0, 0, 78 + ring * 6, -Math.PI / 2, -Math.PI / 2 + TAU * Math.min(1, unlocked / (ring + 2)));
+        ctx.stroke();
+      }
+      if (goal.completedAt) {
+        ctx.lineWidth = 2; star(ctx, 16, 5, 2);
+      }
+      ctx.shadowBlur = 0;
+    }
     for (const entry of showTasks ? areaTasks : []) {
       const dx = entry.x - x, dy = entry.y - y;
       const done = !!entry.task.completedAt;

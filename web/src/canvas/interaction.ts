@@ -18,6 +18,7 @@ export interface InteractionOptions {
   onLongPress?: (clientX: number, clientY: number) => void;
   onLongPressMove?: (clientX: number, clientY: number) => void;
   onLongPressEnd?: (clientX: number, clientY: number) => void;
+  twoFingerPanOnly?: boolean;
 }
 
 const MIN_ZOOM = 0.22;
@@ -139,8 +140,9 @@ export function attachInteraction(options: InteractionOptions): () => void {
     if (!dragStart.moved && Math.hypot(dx, dy) > 5) {
       dragStart.moved = true;
       cancelLongPress();
-      setGestureActive(true);
+      if (!options.twoFingerPanOnly || event.pointerType !== 'touch') setGestureActive(true);
     }
+    if (options.twoFingerPanOnly && event.pointerType === 'touch') return;
     if (dragStart.moved) {
       setViewport({ x: dragStart.vpX + dx, y: dragStart.vpY + dy, zoom: getViewport().zoom });
     }

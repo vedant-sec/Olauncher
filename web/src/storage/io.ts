@@ -75,6 +75,7 @@ export function validateAppData(json: any): { valid: boolean; data?: AppData; er
       slotIndex: typeof g.slotIndex === 'number' ? g.slotIndex : goals.length,
       mapX: typeof g.mapX === 'number' && Number.isFinite(g.mapX) ? g.mapX : undefined,
       mapY: typeof g.mapY === 'number' && Number.isFinite(g.mapY) ? g.mapY : undefined,
+      connectedTo: Array.isArray(g.connectedTo) ? g.connectedTo.filter((id: unknown): id is string => typeof id === 'string' && id !== g.id) : undefined,
       pattern: typeof g.pattern === 'number' ? g.pattern : undefined,
       completedAt: typeof g.completedAt === 'number' ? g.completedAt : undefined,
       targetAt: typeof g.targetAt === 'number' && Number.isFinite(g.targetAt) ? g.targetAt : undefined,

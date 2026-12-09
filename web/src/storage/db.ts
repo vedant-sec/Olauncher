@@ -1,11 +1,12 @@
 import { AppData, Goal, Action, Task } from '../types';
 
-const DB_NAME = 'progress_mirror_db';
+const GAMIFIED = new URLSearchParams(location.search).get('gamified') === '1';
+const DB_NAME = GAMIFIED ? 'prism_constellation_db' : 'progress_mirror_db';
 const DB_VERSION = 2;
 const STORE_GOALS = 'goals';
 const STORE_ACTIONS = 'actions';
 const STORE_TASKS = 'tasks';
-const LOCAL_STORAGE_KEY = 'progress_mirror_fallback_data';
+const LOCAL_STORAGE_KEY = GAMIFIED ? 'prism_constellation_fallback_data' : 'progress_mirror_fallback_data';
 
 class Database {
   private dbPromise: Promise<IDBDatabase | null>;
@@ -208,6 +209,7 @@ class Database {
     if (!db) {
       const data = this.loadLocalStorage();
       data.goals = data.goals.filter((g) => g.id !== id);
+      data.goals = data.goals.map(goal => ({ ...goal, connectedTo: goal.connectedTo?.filter(other => other !== id) }));
       data.actions = data.actions.filter((a) => a.goalId !== id);
       data.tasks = (data.tasks ?? []).filter(t => t.goalId !== id);
       this.saveLocalStorage(data);
@@ -216,7 +218,16 @@ class Database {
 
     return new Promise((resolve, reject) => {
       const tx = db.transaction([STORE_GOALS, STORE_ACTIONS, STORE_TASKS], 'readwrite');
-      tx.objectStore(STORE_GOALS).delete(id);
+      const goalStore = tx.objectStore(STORE_GOALS);
+      goalStore.delete(id);
+      const goals = goalStore.openCursor();
+      goals.onsuccess = () => {
+        const cursor = goals.result;
+        if (!cursor) return;
+        const goal = cursor.value as Goal;
+        if (goal.connectedTo?.includes(id)) cursor.update({ ...goal, connectedTo: goal.connectedTo.filter(other => other !== id) });
+        cursor.continue();
+      };
       const actionStore = tx.objectStore(STORE_ACTIONS);
       const index = actionStore.index('goalId');
       const req = index.openCursor(IDBKeyRange.only(id));

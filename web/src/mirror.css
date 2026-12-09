@@ -81,8 +81,58 @@
 .mirror-widget-edit button { padding: 6px 9px; border: 1px solid #9560b2; border-radius: 7px; background: #56316d; color: #f7e9ff; font-size: 11px; }
 .mirror-preview-button { position: absolute; z-index: 5; left: 12px; bottom: calc(env(safe-area-inset-bottom, 0px) + 64px); padding: 7px 10px; border: 1px solid #665178; border-radius: 10px; background: #21192fe8; color: #c8b4d8; font-size: 10px; }
 .mirror-preview-button:disabled { opacity: .55; }
+html.launcher:not(.gamified), html.launcher:not(.gamified) body, html.launcher:not(.gamified) #app { --bg: #000000; background: #000000; }
+.launcher:not(.gamified) .launcher-home, .launcher:not(.gamified) .launcher-mirror, .launcher:not(.gamified) .mirror-aspect-page { background: #000000; }
+.launcher:not(.gamified) .mirror-editor-backdrop { background: #000000; }
+.launcher:not(.gamified) .mirror-heading { justify-content: flex-end; background: none; }
+.launcher:not(.gamified) .mirror-area-top { background: none; }
 .mirror-heading { top: calc(env(safe-area-inset-top, 0px) + 80px); }
 .mirror-aspect-page .mirror-area-top { top: calc(env(safe-area-inset-top, 0px) + 80px); }
 .mirror-zoom-badge { position: fixed; z-index: 25; left: 50%; bottom: calc(env(safe-area-inset-bottom, 0px) + 58px); transform: translateX(-50%); display: flex; align-items: center; gap: 9px; padding: 7px 11px; border: 1px solid #6a557d; border-radius: 20px; background: #20192de8; color: #f4eaff; font-size: 12px; white-space: nowrap; box-shadow: 0 6px 20px #0009; }
 .mirror-zoom-badge[hidden] { display: none; }
 .mirror-zoom-badge button { padding: 5px 7px; border: 1px solid #9560b2; border-radius: 12px; background: #56316d; color: #f7e9ff; font-size: 10px; }
+.mirror-theme-picker { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; width: 100%; margin-top: 19px; }
+.mirror-theme-picker span { grid-column: 1 / -1; color: #c5b3d4; font-size: 10px; letter-spacing: 2px; }
+.mirror-theme-picker button { min-width: 0; min-height: 44px; padding: 6px 3px; border: 1px solid #665178; border-radius: 10px; background: #21192f; color: #e9d8f4; font-size: 12px; }
+.mirror-theme-picker button[aria-pressed="true"] { border-color: #d68aff; background: #51316b; color: #fff; box-shadow: 0 0 12px #b656ff66; }
+html.theme-monochrome #app { filter: grayscale(1); }
+html.theme-prism .launcher-mirror-canvas, html.theme-prism .mirror-aspect-canvas { filter: saturate(1.6) contrast(1.16); }
+html.theme-prism .mirror-heading .mirror-add, html.theme-prism .mirror-area-add { background: #161022; border-color: #e35aff; color: #fff; box-shadow: 0 0 16px #df4dff88; }
+html.theme-prism .mirror-area-top strong { color: #f4faff; text-shadow: 0 0 12px #72d5ff99; }
+html.theme-prism .mirror-task-widget { background: #090d1bee; border-color: #30bfcf; color: #e6fcff; }
+html.theme-prism .mirror-widget-head button { background: #123043; border-color: #36cbe2; }
+html.theme-prism .mirror-widget-box { background: #0d1d2e; border-color: #315379; }
+html.theme-prism .mirror-widget-choices button.active { background: #17546b; }
+html.theme-prism .mirror-theme-picker button[aria-pressed="true"] { border-color: #36cbe2; background: #123043; box-shadow: 0 0 12px #30bfcf88; }
+.mirror-theme-picker [data-theme="aurora"] { border-color: #287c83; color: #9af1e9; }
+.mirror-theme-picker [data-theme="ember"] { border-color: #98602c; color: #ffd69a; }
+.mirror-theme-picker [data-theme="rose"] { border-color: #a35070; color: #ffc1d0; }
+html.theme-aurora { --theme-accent: #77e6df; --theme-edge: #327c82; --theme-surface: #10292d; --theme-panel: #0b1c20; --theme-glow: #38dcc777; }
+html.theme-ember { --theme-accent: #ffcb83; --theme-edge: #9b6435; --theme-surface: #312115; --theme-panel: #21170f; --theme-glow: #ed9a4377; }
+html.theme-rose { --theme-accent: #ffb2c8; --theme-edge: #a55272; --theme-surface: #311b29; --theme-panel: #24151e; --theme-glow: #f26b9b77; }
+html.theme-aurora .launcher-mirror-canvas, html.theme-aurora .mirror-aspect-canvas { filter: grayscale(1) sepia(1) saturate(4) hue-rotate(135deg) brightness(1.12); }
+html.theme-ember .launcher-mirror-canvas, html.theme-ember .mirror-aspect-canvas { filter: grayscale(1) sepia(1) saturate(3) hue-rotate(-12deg) brightness(1.12); }
+html.theme-rose .launcher-mirror-canvas, html.theme-rose .mirror-aspect-canvas { filter: grayscale(1) sepia(1) saturate(3) hue-rotate(285deg) brightness(1.12); }
+html:is(.theme-aurora, .theme-ember, .theme-rose) .mirror-heading .mirror-add,
+html:is(.theme-aurora, .theme-ember, .theme-rose) .mirror-area-add { background: var(--theme-surface); border-color: var(--theme-accent); color: var(--theme-accent); box-shadow: 0 0 18px var(--theme-glow); }
+html:is(.theme-aurora, .theme-ember, .theme-rose) .mirror-editor .launcher-home-stack,
+html:is(.theme-aurora, .theme-ember, .theme-rose) .mirror-steps-panel,
+html:is(.theme-aurora, .theme-ember, .theme-rose) .mirror-goal-menu { background: var(--theme-panel); border-color: var(--theme-edge); }
+html:is(.theme-aurora, .theme-ember, .theme-rose) .mirror-task-widget,
+html:is(.theme-aurora, .theme-ember, .theme-rose) .mirror-zoom-badge { background: var(--theme-panel); border-color: var(--theme-edge); }
+html:is(.theme-aurora, .theme-ember, .theme-rose) .mirror-widget-head button,
+html:is(.theme-aurora, .theme-ember, .theme-rose) .mirror-widget-box,
+html:is(.theme-aurora, .theme-ember, .theme-rose) .mirror-widget-choices button,
+html:is(.theme-aurora, .theme-ember, .theme-rose) .mirror-goal-menu button,
+html:is(.theme-aurora, .theme-ember, .theme-rose) .mirror-pattern-option,
+html:is(.theme-aurora, .theme-ember, .theme-rose) .mirror-theme-picker button,
+html:is(.theme-aurora, .theme-ember, .theme-rose) .mirror-step-row { background: var(--theme-surface); border-color: var(--theme-edge); }
+html:is(.theme-aurora, .theme-ember, .theme-rose) .mirror-area-top strong,
+html:is(.theme-aurora, .theme-ember, .theme-rose) .mirror-aspect-count,
+html:is(.theme-aurora, .theme-ember, .theme-rose) .mirror-theme-picker span,
+html:is(.theme-aurora, .theme-ember, .theme-rose) .launcher-mode-btn.active { color: var(--theme-accent); }
+html:is(.theme-aurora, .theme-ember, .theme-rose) .mirror-save,
+html:is(.theme-aurora, .theme-ember, .theme-rose) .mirror-steps-form button { background: var(--theme-surface); border-color: var(--theme-accent); color: var(--theme-accent); }
+html:is(.theme-aurora, .theme-ember, .theme-rose) .mirror-pattern-option[aria-pressed="true"],
+html:is(.theme-aurora, .theme-ember, .theme-rose) .mirror-theme-picker button[aria-pressed="true"],
+html:is(.theme-aurora, .theme-ember, .theme-rose) .launcher-goal-chip.active { background: var(--theme-surface); border-color: var(--theme-accent); color: var(--theme-accent); box-shadow: 0 0 12px var(--theme-glow); }

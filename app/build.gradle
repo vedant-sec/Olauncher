@@ -1,6 +1,8 @@
 apply plugin: 'com.android.application'
 apply plugin: 'kotlin-android'
 
+def gamifiedEdition = project.findProperty('gamifiedEdition')?.toString() == 'true'
+
 android {
     compileSdk 36
 
@@ -15,6 +17,12 @@ android {
 
     defaultConfig {
         applicationId "com.mine.progresslauncher"
+        buildConfigField "boolean", "GAMIFIED_EDITION", gamifiedEdition.toString()
+        manifestPlaceholders = [
+            launcherLabel: gamifiedEdition ? '@string/gamified_app_name' : '@string/app_name',
+            launcherIcon: gamifiedEdition ? '@drawable/ic_prism' : '@mipmap/ic_launcher',
+            launcherRoundIcon: gamifiedEdition ? '@drawable/ic_prism' : '@mipmap/ic_launcher_round'
+        ]
         minSdkVersion 24
         targetSdkVersion 36
         versionCode 118
@@ -26,6 +34,7 @@ android {
 
     buildTypes {
         release {
+            if (gamifiedEdition) applicationIdSuffix ".gamified"
             debuggable false
             minifyEnabled true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
@@ -33,7 +42,7 @@ android {
         debug {
             debuggable true
             minifyEnabled false
-            applicationIdSuffix ".debug"
+            applicationIdSuffix gamifiedEdition ? ".gamified.debug" : ".debug"
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }

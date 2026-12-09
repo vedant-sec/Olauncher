@@ -6,6 +6,7 @@ export interface Goal {
   slotIndex: number; // Deterministic position slot on the ring
   mapX?: number; // User-arranged position on the main mirror
   mapY?: number;
+  connectedTo?: string[]; // User-chosen lines between areas
   completedAt?: number;
   pattern?: number; // Magic-circle design (older goals use their slot index)
   targetAt?: number;

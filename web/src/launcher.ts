@@ -5,6 +5,7 @@ import { attachInteraction } from './canvas/interaction';
 import { effortBranch, taskBranch } from './canvas/taskBranches';
 import { taskDays } from './core/taskDays';
 import { makePreview, PREVIEW_PREFIX } from './core/preview';
+import { createGamifiedUI } from './gamified';
 import { db } from './storage/db';
 import { uid } from './core/meta';
 import { DAY, presetThenDate } from './core/time';
@@ -15,6 +16,8 @@ const PALETTE = [210, 350, 140, 45, 280, 180, 90, 320, 20, 240];
 const GOAL_PLACEHOLDER = 'Name this area of life';
 const ACTION_PLACEHOLDER = 'What did you do?';
 const EFFORT_OPTIONS = [15, 30, 45, 60, 90, 120];
+type MirrorTheme = 'current' | 'monochrome' | 'prism' | 'aurora' | 'ember' | 'rose';
+const MIRROR_THEMES: MirrorTheme[] = ['current', 'monochrome', 'prism', 'aurora', 'ember', 'rose'];
 
 function computeDataStart(data: AppData, fallbackNow: number): number {
   const times = [...data.actions.map((a) => a.timestamp), ...data.goals.map((g) => g.createdAt)];
@@ -31,6 +34,35 @@ export function startLauncher(root: HTMLElement): void {
 
   const params = new URLSearchParams(location.search);
   const debug = params.get('debug') === '1';
+  const gamified = params.get('gamified') === '1';
+  const key = (name: string) => gamified ? `prism.${name}` : `mirror.${name}`;
+  const THEME_KEY = 'mirror.theme';
+  const savedTheme = gamified ? null : localStorage.getItem(THEME_KEY);
+  let theme: MirrorTheme = MIRROR_THEMES.includes(savedTheme as MirrorTheme) ? savedTheme as MirrorTheme : 'current';
+
+  function applyTheme(next: MirrorTheme): void {
+    if (gamified) return;
+    theme = next;
+    for (const name of MIRROR_THEMES) {
+      if (name !== 'current') document.documentElement.classList.toggle(`theme-${name}`, theme === name);
+    }
+    localStorage.setItem(THEME_KEY, theme);
+  }
+
+  function buildMainLayout(source: AppData): Layout {
+    const result = buildLayout(source);
+    if (gamified) return result;
+    const ids = new Set(source.goals.map(goal => goal.id));
+    const pairs = new Set<string>();
+    result.subgoalLinks = source.goals.flatMap(goal => (goal.connectedTo ?? []).flatMap(other => {
+      if (other === goal.id || !ids.has(other)) return [];
+      const pair = JSON.stringify([goal.id, other].sort());
+      if (pairs.has(pair)) return [];
+      pairs.add(pair);
+      return [{ from: goal.id, to: other }];
+    }));
+    return result;
+  }
 
   let data: AppData = { goals: [], actions: [] };
   let currentScreen: 'home' | 'mirror' | null = null;
@@ -45,7 +77,8 @@ export function startLauncher(root: HTMLElement): void {
   let renderer: Renderer | null = null;
   let detachInteraction: (() => void) | null = null;
   let viewport: Viewport = { x: 0, y: 0, zoom: 1 };
-  let layout: Layout = buildLayout(data);
+  let layout: Layout = buildMainLayout(data);
+  let connectingGoalFrom: string | null = null;
   let placeholderTimer = 0;
   let enteredMirrorFromHome = false;
   let cameraRaf = 0;
@@ -57,9 +90,10 @@ export function startLauncher(root: HTMLElement): void {
   let draggingGoal: { id: string; startX: number; startY: number; offsetX: number; offsetY: number; moved: boolean } | null = null;
   let goalMenu: HTMLElement | null = null;
   // New presets supersede the old shared zoom; a newly saved override still applies to both mirrors.
-  const ZOOM_KEY = 'mirror.defaultZoom.v2';
-  const STEP_KEY = 'mirror.selectedStep';
-  const PREVIEW_DISMISSED_KEY = 'mirror.preview.v1.dismissed';
+  const ZOOM_KEY = key('defaultZoom.v2');
+  const STEP_KEY = key('selectedStep');
+  const PREVIEW_DISMISSED_KEY = key('preview.v1.dismissed');
+  let gameUI: { update: () => void } | null = null;
   const savedZoom = localStorage.getItem(ZOOM_KEY);
   let defaultZoom: number | null = savedZoom !== null && Number(savedZoom) >= 0.22 && Number(savedZoom) <= 4.5
     ? Number(savedZoom) : null;
@@ -69,12 +103,13 @@ export function startLauncher(root: HTMLElement): void {
   const zoomBadge = document.createElement('div');
   zoomBadge.className = 'mirror-zoom-badge'; zoomBadge.hidden = true;
   root.appendChild(zoomBadge);
+  if (!gamified) applyTheme(theme);
 
   // --- shared data ---
 
   async function reloadData(): Promise<void> {
     data = await db.loadData();
-    layout = buildLayout(data);
+    layout = buildMainLayout(data);
   }
 
   function updatePreviewButton(): void {
@@ -277,6 +312,15 @@ export function startLauncher(root: HTMLElement): void {
           <button type="button" class="launcher-mode-btn" data-mode="task">Task</button>
           <button type="button" class="launcher-mode-btn" data-mode="action">Log effort</button>
         </div>
+        ${gamified ? '' : `<div class="mirror-theme-picker" role="group" aria-label="Mirror theme">
+          <span>APPEARANCE</span>
+          <button type="button" data-theme="current">Current</button>
+          <button type="button" data-theme="monochrome">Black &amp; white</button>
+          <button type="button" data-theme="prism">Gamified</button>
+          <button type="button" data-theme="aurora">Aurora</button>
+          <button type="button" data-theme="ember">Ember</button>
+          <button type="button" data-theme="rose">Rose</button>
+        </div>`}
         <div class="mirror-pattern-picker" role="group" aria-label="Goal pattern"></div>
         <div class="launcher-goal-chips" role="group" aria-label="Choose an area" hidden></div>
 
@@ -301,6 +345,15 @@ export function startLauncher(root: HTMLElement): void {
     const milestoneBtn = homeEl.querySelector<HTMLButtonElement>('.launcher-milestone')!;
     const patternPicker = homeEl.querySelector<HTMLElement>('.mirror-pattern-picker')!;
     const saveButton = homeEl.querySelector<HTMLButtonElement>('.mirror-save')!;
+    const themeButtons = [...homeEl.querySelectorAll<HTMLButtonElement>('.mirror-theme-picker button')];
+    function syncTheme(): void {
+      themeButtons.forEach(button => button.setAttribute('aria-pressed', String(button.dataset.theme === theme)));
+    }
+    themeButtons.forEach(button => button.addEventListener('click', () => {
+      applyTheme(button.dataset.theme as MirrorTheme);
+      syncTheme();
+    }));
+    syncTheme();
     homeEl.querySelector('.mirror-editor-close')!.addEventListener('click', unmountHome);
     homeEl.querySelector('.mirror-editor-backdrop')!.addEventListener('click', unmountHome);
 
@@ -441,7 +494,7 @@ export function startLauncher(root: HTMLElement): void {
     const goal: Goal = {
       id: uid('goal'),
       name: raw,
-      color: PALETTE[slotIndex % PALETTE.length],
+      color: gamified ? [180, 320, 45, 115, 265, 10, 195, 350][slotIndex % 8] : PALETTE[slotIndex % PALETTE.length],
       createdAt: Date.now(),
       slotIndex,
       pattern,
@@ -449,7 +502,7 @@ export function startLauncher(root: HTMLElement): void {
 
     await db.saveGoal(goal);
     data = { ...current, goals: [...current.goals, goal] };
-    layout = buildLayout(data);
+    layout = buildMainLayout(data);
     input.value = '';
     flashPlaceholder(input, 'Added', GOAL_PLACEHOLDER);
     refreshMirror();
@@ -466,7 +519,7 @@ export function startLauncher(root: HTMLElement): void {
     const task: Task = { id: uid('task'), goalId, text, createdAt: Date.now() };
     await db.saveTask(task);
     data = { ...current, tasks: [...(current.tasks ?? []), task] };
-    layout = buildLayout(data);
+    layout = buildMainLayout(data);
     refreshMirror();
     unmountHome();
     if (openAreaId === goalId) {
@@ -571,7 +624,7 @@ export function startLauncher(root: HTMLElement): void {
     areaEl.appendChild(taskWidget);
     root.appendChild(areaEl);
     aspectLayout = buildAspectLayout(id);
-    aspectRenderer = createRenderer(canvas, { maxDpr: 1.5, staticCache: true, skillTree: true, showTasks: false, showCounts: false });
+    aspectRenderer = createRenderer(canvas, { maxDpr: 3, staticCache: true, skillTree: true, showTasks: false, showCounts: false, gamified });
     aspectViewport = aspectFit();
     aspectRenderer.update({ layout: aspectLayout!, viewport: aspectViewport, thenDate: 0, nowCutoff: null,
       addedByGoal: new Map(), hoveredActionId: null });
@@ -883,6 +936,7 @@ export function startLauncher(root: HTMLElement): void {
     }
     detachAspectInteraction = attachInteraction({
       canvas, getViewport: () => aspectViewport,
+      twoFingerPanOnly: !gamified,
       setViewport: next => {
         if (Math.abs(next.zoom - aspectViewport.zoom) > 0.001) showZoom(next.zoom);
         aspectViewport = next; aspectRenderer?.update({ viewport: next });
@@ -1022,7 +1076,7 @@ export function startLauncher(root: HTMLElement): void {
 
     await db.saveAction(action);
     data = { ...current, actions: [...current.actions, action] };
-    layout = buildLayout(data);
+    layout = buildMainLayout(data);
     input.value = '';
     flashPlaceholder(input, 'Logged', ACTION_PLACEHOLDER);
     refreshMirror();
@@ -1046,21 +1100,32 @@ export function startLauncher(root: HTMLElement): void {
     mirrorEl.className = 'launcher-mirror';
     mirrorEl.innerHTML = `
       <canvas class="stage launcher-mirror-canvas" aria-label="Progress map"></canvas>
-      <header class="mirror-heading"><div><span>PROGRESS MIRROR</span><strong class="mirror-count"></strong></div><button class="mirror-add" aria-label="Add area or task">＋</button></header>
+      <header class="mirror-heading">${gamified ? '<div><span>PRISM CONSTELLATION</span><strong class="mirror-count"></strong></div>' : ''}<button class="mirror-add" aria-label="Add area or task">＋</button></header>
       <p class="mirror-hint" aria-live="polite"></p>
       <div class="launcher-action-detail" hidden></div>
     `;
     root.appendChild(mirrorEl);
-    const previewButton = document.createElement('button');
-    previewButton.type = 'button'; previewButton.className = 'mirror-preview-button';
-    previewButton.addEventListener('click', () => {
-      previewButton.disabled = true;
-      void (data.goals.some(goal => goal.id.startsWith(PREVIEW_PREFIX)) ? removePreview() : addPreview())
-        .catch(() => { previewButton.textContent = 'Preview failed · tap to retry'; })
-        .finally(() => { previewButton.disabled = false; });
-    });
-    mirrorEl.appendChild(previewButton);
-    updatePreviewButton();
+    if (gamified) {
+      gameUI = createGamifiedUI(mirrorEl, () => data, async (taskId, stepId) => {
+        const task = data.tasks?.find(item => item.id === taskId);
+        if (!task) return;
+        await db.saveTask({ ...task, steps: (task.steps ?? []).map(step => step.id === stepId
+          ? { ...step, completedAt: Date.now() } : step) });
+        await reloadData(); refreshMirror(); refreshArea();
+      }, id => showArea(id));
+    }
+    if (gamified) {
+      const previewButton = document.createElement('button');
+      previewButton.type = 'button'; previewButton.className = 'mirror-preview-button';
+      previewButton.addEventListener('click', () => {
+        previewButton.disabled = true;
+        void (data.goals.some(goal => goal.id.startsWith(PREVIEW_PREFIX)) ? removePreview() : addPreview())
+          .catch(() => { previewButton.textContent = 'Preview failed · tap to retry'; })
+          .finally(() => { previewButton.disabled = false; });
+      });
+      mirrorEl.appendChild(previewButton);
+      updatePreviewButton();
+    }
     const taskWidget = document.createElement('aside');
     taskWidget.className = 'mirror-task-widget';
     taskWidget.setAttribute('aria-label', 'Current task days');
@@ -1068,6 +1133,7 @@ export function startLauncher(root: HTMLElement): void {
     mirrorEl.querySelector('.mirror-add')!.addEventListener('click', () => mountHome());
     updateMirrorSummary();
     renderTaskWidgets();
+    gameUI?.update();
 
     const canvas = mirrorEl.querySelector<HTMLCanvasElement>('.launcher-mirror-canvas')!;
     const actionDetail = mirrorEl.querySelector<HTMLElement>('.launcher-action-detail')!;
@@ -1087,6 +1153,32 @@ export function startLauncher(root: HTMLElement): void {
       menu.setAttribute('role', 'dialog');
       menu.setAttribute('aria-label', `${goal.name} options`);
       const heading = document.createElement('strong'); heading.textContent = goal.name;
+      menu.appendChild(heading);
+      if (!gamified) {
+        const connect = document.createElement('button'); connect.type = 'button'; connect.textContent = 'Connect to…';
+        connect.disabled = data.goals.length < 2;
+        connect.addEventListener('click', () => {
+          connectingGoalFrom = id; hideGoalMenu(); updateMirrorSummary();
+        });
+        menu.append(connect);
+        for (const link of (layout.subgoalLinks ?? []).filter(item => item.from === id || item.to === id)) {
+          const other = link.from === id ? link.to : link.from;
+          const button = document.createElement('button'); button.type = 'button';
+          button.textContent = `Unlink · ${data.goals.find(item => item.id === other)?.name ?? 'Area'}`;
+          button.addEventListener('click', () => {
+            hideGoalMenu();
+            void (async () => {
+              for (const source of data.goals.filter(item => item.id === id || item.id === other)) {
+                const removeId = source.id === id ? other : id;
+                if (source.connectedTo?.includes(removeId))
+                  await db.saveGoal({ ...source, connectedTo: source.connectedTo.filter(dest => dest !== removeId) });
+              }
+              await reloadData(); refreshMirror();
+            })();
+          });
+          menu.append(button);
+        }
+      }
       const reset = document.createElement('button'); reset.type = 'button'; reset.textContent = 'Reset position';
       reset.addEventListener('click', () => {
         hideGoalMenu();
@@ -1108,7 +1200,7 @@ export function startLauncher(root: HTMLElement): void {
       });
       const cancel = document.createElement('button'); cancel.type = 'button'; cancel.textContent = 'Cancel';
       cancel.addEventListener('click', hideGoalMenu);
-      menu.append(heading, reset, remove, cancel);
+      menu.append(reset, remove, cancel);
       mirrorEl?.appendChild(menu);
       goalMenu = menu;
     }
@@ -1145,9 +1237,10 @@ export function startLauncher(root: HTMLElement): void {
 
     renderer = createRenderer(canvas, {
       debug,
-      maxDpr: 1.5,
+      maxDpr: 3,
       staticCache: true,
       skillTree: true,
+      gamified,
       showTasks: false,
     });
 
@@ -1221,6 +1314,18 @@ export function startLauncher(root: HTMLElement): void {
       onTap: (clientX, clientY) => {
         hideGoalMenu();
         const goal = hitTestGoal(clientX, clientY);
+        if (connectingGoalFrom) {
+          const source = data.goals.find(item => item.id === connectingGoalFrom);
+          connectingGoalFrom = null;
+          updateMirrorSummary();
+          if (!goal || !source || goal.goal.id === source.id || (layout.subgoalLinks ?? []).some(link =>
+            (link.from === source.id && link.to === goal.goal.id) || (link.to === source.id && link.from === goal.goal.id))) return;
+          void (async () => {
+            await db.saveGoal({ ...source, connectedTo: [...(source.connectedTo ?? []), goal.goal.id] });
+            await reloadData(); refreshMirror();
+          })();
+          return;
+        }
         if (goal) {
           showArea(goal.goal.id);
           return;
@@ -1240,6 +1345,7 @@ export function startLauncher(root: HTMLElement): void {
         renderer.update({ viewport });
       },
       onInteractionChange: (active) => renderer?.setInteracting(active),
+      twoFingerPanOnly: !gamified,
       onLongPress: (clientX, clientY) => {
         const goal = hitTestGoal(clientX, clientY);
         if (!goal) return;
@@ -1262,7 +1368,7 @@ export function startLauncher(root: HTMLElement): void {
         const x = Math.max(-4000, Math.min(4000, (clientX - rect.left - viewport.x) / viewport.zoom + drag.offsetX));
         const y = Math.max(-4000, Math.min(4000, (clientY - rect.top - viewport.y) / viewport.zoom + drag.offsetY));
         data = { ...data, goals: data.goals.map(g => g.id === drag.id ? { ...g, mapX: x, mapY: y } : g) };
-        layout = buildLayout(data);
+        layout = buildMainLayout(data);
         renderer?.update({ layout });
       },
       onLongPressEnd: () => {
@@ -1289,6 +1395,8 @@ export function startLauncher(root: HTMLElement): void {
 
   function unmountMirror(): void {
     stopStatusBar();
+    connectingGoalFrom = null;
+    gameUI = null;
     draggingGoal = null;
     goalMenu?.remove();
     goalMenu = null;
@@ -1329,6 +1437,7 @@ export function startLauncher(root: HTMLElement): void {
 
   function refreshMirror(): void {
     updateMirrorSummary();
+    gameUI?.update();
     updatePreviewButton();
     renderTaskWidgets();
     if (!renderer) return;
@@ -1352,6 +1461,10 @@ export function startLauncher(root: HTMLElement): void {
     if (count) count.textContent = `${tasks.filter(t => t.completedAt).length + legacy} / ${tasks.length + legacy} tasks · ${data.goals.length} areas`;
     const hint = mirrorEl?.querySelector('.mirror-hint');
     if (hint) {
+      if (connectingGoalFrom) {
+        hint.textContent = 'Tap another area to connect · Tap empty space to cancel';
+        return;
+      }
       const next = (data.tasks ?? []).flatMap(t => (t.steps ?? []).map(s => ({ area: t.text, step: s })))
         .find(item => !item.step.completedAt);
       hint.textContent = next ? `A gentle next step · ${next.step.text}` : data.goals.length
@@ -1458,6 +1571,10 @@ export function startLauncher(root: HTMLElement): void {
       const id = decodeURIComponent(initialArea[1]);
       if (data.goals.some(g => g.id === id)) showArea(id, false);
       else history.replaceState(null, '', '#/mirror');
+    }
+    if (gamified && !data.goals.length && !localStorage.getItem(PREVIEW_DISMISSED_KEY)) {
+      try { await addPreview(); }
+      catch { updatePreviewButton(); }
     }
   });
 }

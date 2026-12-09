@@ -76,7 +76,8 @@ class ProgressMirrorWebView(context: Context) {
         webView.addJavascriptInterface(ProgressMirrorWebBridge(context), "AndroidBridge")
         webView.addJavascriptInterface(SleepBridge(webView.context), "SleepBridge")
 
-        webView.loadUrl("https://appassets.androidplatform.net/assets/mirror/index.html?launcher=1")
+        webView.loadUrl("https://appassets.androidplatform.net/assets/mirror/index.html?launcher=1" +
+            if (BuildConfig.GAMIFIED_EDITION) "&gamified=1" else "")
     }
 
     private class SleepBridge(private val context: Context) {

@@ -22,10 +22,12 @@ export function makePreview(existing: Goal[], now = Date.now()): { goals: Goal[]
     const goalId = `${PREVIEW_PREFIX}${uid('area')}`;
     goals.push({ id: goalId, name: `PREVIEW · ${name}`, slotIndex: slot + areaIndex,
       color: (275 + areaIndex * 38) % 360, pattern: areaIndex % 6, createdAt: now - (65 + areaIndex * 6) * day });
+    const subgoalIds = subgoals.map(() => `${PREVIEW_PREFIX}${uid('subgoal')}`);
     subgoals.forEach((text, subIndex) => {
       const started = now - (3 + (areaIndex * 5 + subIndex * 7) % 38) * day;
-      const completed = (areaIndex + subIndex) % 5 === 0;
-      tasks.push({ id: `${PREVIEW_PREFIX}${uid('subgoal')}`, goalId, text, createdAt: started,
+      const completed = (areaIndex + subIndex) % 5 === 0 || (areaIndex === 0 && subIndex === 1);
+      tasks.push({ id: subgoalIds[subIndex], goalId, text, createdAt: started,
+        connectedTo: subgoalIds[subIndex + 1] ? [subgoalIds[subIndex + 1]] : [],
         completedAt: completed ? now - (subIndex + 1) * day : undefined,
         steps: Array.from({ length: 5 }, (_, stepIndex) => {
           const days = [7, 14, 21, 30, 45, 60][(areaIndex + subIndex + stepIndex) % 6];
